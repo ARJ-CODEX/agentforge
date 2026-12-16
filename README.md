@@ -1,5 +1,8 @@
 # AgentForge
 
+![AgentForge icon](icon.svg)
+
+
 AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, and PWA use. It combines specialist agents, persistent memory, a local knowledge base, tasks, workflows, built-in tools, remote MCP tools, and a Create studio for image, video, audio, and written content generation.
 
 ## Features
