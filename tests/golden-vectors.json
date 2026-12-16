@@ -1,0 +1,3111 @@
+{
+  "version": 2,
+  "permission": [
+    {
+      "id": "read-star-builtin",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "read-star-mcp-piggyback",
+      "mode": "full",
+      "isMcp": true,
+      "rules": [
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "ask",
+      "approvals": [
+        {
+          "action": "read",
+          "resource": "/proj/a.js"
+        },
+        {
+          "action": "mcp",
+          "resource": "mcp:srv1:read_file#9600e641a5a739a8c7908eb6a3c52e7c"
+        }
+      ],
+      "mcpServerId": "srv1"
+    },
+    {
+      "id": "saved-read-mcp-piggyback",
+      "mode": "ask",
+      "isMcp": true,
+      "saved": [
+        [
+          "read",
+          "/proj/a.js"
+        ]
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "ask",
+      "mcpServerId": "srv1"
+    },
+    {
+      "id": "saved-read-and-mcp",
+      "mode": "ask",
+      "isMcp": true,
+      "saved": [
+        [
+          "read",
+          "/proj/a.js"
+        ],
+        [
+          "mcp",
+          "mcp:srv1:read_file#9600e641a5a739a8c7908eb6a3c52e7c"
+        ]
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "allow",
+      "mcpServerId": "srv1"
+    },
+    {
+      "id": "secret-env-read-star",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/.env"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "secret-args-ask",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js",
+          "headers": {
+            "Authorization": "Bearer synthetic"
+          }
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "shell-env-dump",
+      "mode": "full",
+      "rules": [],
+      "call": {
+        "name": "run_command",
+        "args": {
+          "command": "env"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "network-secret-file",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "network",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ],
+      "call": {
+        "name": "fetch_url",
+        "args": {
+          "url": "file:///proj/.env"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "external-ask",
+      "mode": "full",
+      "rules": [],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/other/a.js"
+        }
+      },
+      "expect": "ask",
+      "approvals": [
+        {
+          "action": "read",
+          "resource": "/other/a.js"
+        },
+        {
+          "action": "external_directory",
+          "resource": "/other/a.js"
+        }
+      ]
+    },
+    {
+      "id": "plan-deny",
+      "mode": "plan",
+      "rules": [],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "auto-read-allow",
+      "mode": "auto",
+      "rules": [],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "ask-read-ask",
+      "mode": "ask",
+      "rules": [],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "full-edit-allow",
+      "mode": "full",
+      "rules": [],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "write_file",
+        "args": {
+          "path": "/proj/a.js",
+          "content": "x"
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "auto-edit-ask",
+      "mode": "auto",
+      "rules": [],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "write_file",
+        "args": {
+          "path": "/proj/a.js",
+          "content": "x"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "explicit-deny-beats-full",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "edit",
+          "resource": "/proj/a.js",
+          "effect": "deny"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "write_file",
+        "args": {
+          "path": "/proj/a.js",
+          "content": "x"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "explicit-ask-beats-full",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "edit",
+          "resource": "/proj/a.js",
+          "effect": "ask"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "write_file",
+        "args": {
+          "path": "/proj/a.js",
+          "content": "x"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "last-rule-wins-allow",
+      "mode": "ask",
+      "rules": [
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/a.js",
+          "effect": "allow"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "last-rule-wins-deny",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "read",
+          "resource": "/proj/a.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "mcp-different-args-ask",
+      "mode": "ask",
+      "isMcp": true,
+      "mcpServerId": "srv1",
+      "saved": [
+        [
+          "read",
+          "/proj/b.js"
+        ],
+        [
+          "mcp",
+          "mcp:srv1:read_file#9600e641a5a739a8c7908eb6a3c52e7c"
+        ]
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/b.js"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "mcp-different-server-ask",
+      "mode": "ask",
+      "isMcp": true,
+      "mcpServerId": "srv2",
+      "saved": [
+        [
+          "read",
+          "/proj/a.js"
+        ],
+        [
+          "mcp",
+          "mcp:srv1:read_file#9600e641a5a739a8c7908eb6a3c52e7c"
+        ]
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "mcp-name-allow-rule-not-enough",
+      "mode": "ask",
+      "isMcp": true,
+      "mcpServerId": "srv1",
+      "rules": [
+        {
+          "action": "mcp",
+          "resource": "read_file",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/a.js",
+          "effect": "allow"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "mcp-name-deny-rule",
+      "mode": "full",
+      "isMcp": true,
+      "mcpServerId": "srv1",
+      "rules": [
+        {
+          "action": "mcp",
+          "resource": "read_file",
+          "effect": "deny"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "parent-ask-inherited",
+      "mode": "full",
+      "parentRules": [
+        {
+          "action": "edit",
+          "resource": "/proj/a.js",
+          "effect": "ask"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "write_file",
+        "args": {
+          "path": "/proj/a.js",
+          "content": "x"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "parent-allow-not-inherited",
+      "mode": "ask",
+      "parentRules": [
+        {
+          "action": "read",
+          "resource": "/proj/a.js",
+          "effect": "allow"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "malformed-deny-fail-closed",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "read file",
+          "resource": "/proj/a.js",
+          "effect": "deny"
+        }
+      ],
+      "workspaceRoots": [
+        "/proj"
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/a.js"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "saved-glob-resource-exact-only",
+      "mode": "ask",
+      "saved": [
+        [
+          "shell",
+          "git *"
+        ]
+      ],
+      "call": {
+        "name": "run_command",
+        "args": {
+          "command": "git status"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "network-public-ask",
+      "mode": "auto",
+      "rules": [],
+      "call": {
+        "name": "fetch_url",
+        "args": {
+          "url": "https://example.com/page"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "shell-ordinary-full-allow",
+      "mode": "full",
+      "rules": [],
+      "call": {
+        "name": "run_command",
+        "args": {
+          "command": "npm test"
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "shell-delete-ask",
+      "mode": "full",
+      "rules": [],
+      "call": {
+        "name": "run_command",
+        "args": {
+          "command": "rm -rf build"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "deny-after-150-allows",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "read",
+          "resource": "/proj/file0.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file1.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file2.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file3.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file4.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file5.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file6.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file7.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file8.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file9.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file10.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file11.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file12.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file13.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file14.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file15.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file16.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file17.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file18.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file19.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file20.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file21.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file22.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file23.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file24.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file25.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file26.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file27.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file28.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file29.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file30.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file31.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file32.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file33.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file34.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file35.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file36.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file37.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file38.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file39.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file40.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file41.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file42.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file43.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file44.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file45.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file46.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file47.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file48.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file49.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file50.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file51.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file52.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file53.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file54.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file55.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file56.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file57.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file58.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file59.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file60.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file61.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file62.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file63.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file64.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file65.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file66.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file67.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file68.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file69.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file70.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file71.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file72.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file73.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file74.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file75.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file76.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file77.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file78.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file79.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file80.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file81.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file82.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file83.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file84.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file85.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file86.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file87.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file88.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file89.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file90.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file91.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file92.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file93.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file94.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file95.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file96.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file97.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file98.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file99.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file100.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file101.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file102.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file103.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file104.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file105.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file106.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file107.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file108.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file109.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file110.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file111.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file112.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file113.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file114.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file115.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file116.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file117.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file118.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file119.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file120.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file121.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file122.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file123.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file124.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file125.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file126.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file127.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file128.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file129.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file130.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file131.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file132.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file133.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file134.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file135.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file136.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file137.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file138.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file139.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file140.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file141.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file142.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file143.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file144.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file145.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file146.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file147.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file148.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file149.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/secret-notes.txt",
+          "effect": "deny"
+        }
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/secret-notes.txt"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "parent-deny-after-150-child-allows",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "read",
+          "resource": "/proj/file0.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file1.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file2.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file3.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file4.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file5.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file6.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file7.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file8.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file9.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file10.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file11.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file12.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file13.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file14.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file15.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file16.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file17.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file18.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file19.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file20.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file21.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file22.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file23.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file24.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file25.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file26.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file27.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file28.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file29.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file30.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file31.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file32.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file33.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file34.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file35.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file36.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file37.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file38.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file39.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file40.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file41.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file42.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file43.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file44.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file45.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file46.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file47.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file48.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file49.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file50.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file51.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file52.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file53.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file54.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file55.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file56.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file57.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file58.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file59.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file60.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file61.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file62.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file63.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file64.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file65.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file66.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file67.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file68.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file69.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file70.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file71.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file72.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file73.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file74.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file75.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file76.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file77.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file78.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file79.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file80.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file81.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file82.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file83.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file84.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file85.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file86.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file87.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file88.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file89.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file90.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file91.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file92.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file93.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file94.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file95.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file96.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file97.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file98.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file99.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file100.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file101.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file102.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file103.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file104.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file105.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file106.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file107.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file108.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file109.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file110.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file111.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file112.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file113.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file114.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file115.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file116.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file117.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file118.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file119.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file120.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file121.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file122.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file123.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file124.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file125.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file126.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file127.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file128.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file129.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file130.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file131.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file132.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file133.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file134.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file135.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file136.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file137.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file138.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file139.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file140.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file141.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file142.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file143.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file144.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file145.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file146.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file147.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file148.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file149.js",
+          "effect": "allow"
+        }
+      ],
+      "parentRules": [
+        {
+          "action": "read",
+          "resource": "/proj/file1.js",
+          "effect": "deny"
+        }
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/file1.js"
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "ask-after-150-allows",
+      "mode": "full",
+      "rules": [
+        {
+          "action": "read",
+          "resource": "/proj/file0.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file1.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file2.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file3.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file4.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file5.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file6.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file7.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file8.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file9.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file10.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file11.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file12.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file13.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file14.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file15.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file16.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file17.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file18.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file19.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file20.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file21.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file22.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file23.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file24.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file25.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file26.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file27.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file28.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file29.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file30.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file31.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file32.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file33.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file34.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file35.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file36.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file37.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file38.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file39.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file40.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file41.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file42.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file43.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file44.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file45.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file46.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file47.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file48.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file49.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file50.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file51.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file52.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file53.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file54.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file55.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file56.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file57.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file58.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file59.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file60.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file61.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file62.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file63.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file64.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file65.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file66.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file67.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file68.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file69.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file70.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file71.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file72.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file73.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file74.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file75.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file76.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file77.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file78.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file79.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file80.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file81.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file82.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file83.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file84.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file85.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file86.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file87.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file88.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file89.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file90.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file91.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file92.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file93.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file94.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file95.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file96.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file97.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file98.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file99.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file100.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file101.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file102.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file103.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file104.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file105.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file106.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file107.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file108.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file109.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file110.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file111.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file112.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file113.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file114.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file115.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file116.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file117.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file118.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file119.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file120.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file121.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file122.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file123.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file124.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file125.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file126.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file127.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file128.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file129.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file130.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file131.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file132.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file133.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file134.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file135.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file136.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file137.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file138.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file139.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file140.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file141.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file142.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file143.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file144.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file145.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file146.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file147.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file148.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file149.js",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "/proj/file2.js",
+          "effect": "ask"
+        }
+      ],
+      "call": {
+        "name": "read_file",
+        "args": {
+          "path": "/proj/file2.js"
+        }
+      },
+      "expect": "ask"
+    },
+    {
+      "id": "secret-mcp-args-never-ledger",
+      "mode": "full",
+      "isMcp": true,
+      "mcpServerId": "srv1",
+      "rules": [],
+      "saved": [
+        [
+          "mcp",
+          "mcp:srv1:search#placeholder"
+        ]
+      ],
+      "call": {
+        "name": "search",
+        "args": {
+          "query": "quarterly",
+          "apiKey": "synthetic-secret-value-1"
+        }
+      },
+      "expect": "ask",
+      "expectSecret": true
+    }
+  ],
+  "redaction": [
+    {
+      "id": "bearer",
+      "input": "Authorization: Bearer synthetic-value",
+      "mustNotContain": "synthetic-value"
+    },
+    {
+      "id": "query-token",
+      "input": "https://example.com/?token=synthetic-value",
+      "mustNotContain": "synthetic-value"
+    },
+    {
+      "id": "cookie",
+      "input": "Cookie: session=synthetic-value",
+      "mustNotContain": "synthetic-value"
+    },
+    {
+      "id": "pem",
+      "input": "-----BEGIN PRIVATE KEY-----\nsynthetic-value",
+      "mustNotContain": "synthetic-value"
+    },
+    {
+      "id": "jwt",
+      "input": "token eyJabcdefgh.abcdefghij.klmnop",
+      "mustNotContain": "eyJabcdefgh"
+    },
+    {
+      "id": "webhook",
+      "input": "https://hooks.example.com/services/synthetic-value",
+      "mustNotContain": "synthetic-value"
+    },
+    {
+      "id": "anthropic-key",
+      "input": "sk-ant-syntheticvalue123",
+      "mustNotContain": "syntheticvalue"
+    }
+  ],
+  "url": [
+    {
+      "id": "public-https",
+      "input": "https://api.example.com/v1",
+      "allowPrivate": false,
+      "expect": "https://api.example.com/v1"
+    },
+    {
+      "id": "private-https-blocked-public-mode",
+      "input": "https://192.168.1.5/v1",
+      "allowPrivate": false,
+      "expect": ""
+    },
+    {
+      "id": "private-https-user-configured",
+      "input": "https://192.168.1.5/v1",
+      "allowPrivate": true,
+      "expect": "https://192.168.1.5/v1"
+    },
+    {
+      "id": "loopback-mapped-v6",
+      "input": "https://[::ffff:127.0.0.1]/",
+      "allowPrivate": false,
+      "expect": ""
+    },
+    {
+      "id": "metadata-trailing-dot",
+      "input": "https://metadata.google.internal./",
+      "allowPrivate": true,
+      "expect": ""
+    },
+    {
+      "id": "metadata-linklocal",
+      "input": "http://169.254.169.254/latest",
+      "allowPrivate": true,
+      "expect": ""
+    },
+    {
+      "id": "ecs-metadata",
+      "input": "http://169.254.170.2/",
+      "allowPrivate": true,
+      "expect": ""
+    },
+    {
+      "id": "cgnat-blocked",
+      "input": "https://100.64.0.1/",
+      "allowPrivate": false,
+      "expect": ""
+    },
+    {
+      "id": "localhost-http-user",
+      "input": "http://localhost:11434",
+      "allowPrivate": true,
+      "expect": "http://localhost:11434"
+    },
+    {
+      "id": "public-http-blocked",
+      "input": "http://example.com/",
+      "allowPrivate": true,
+      "expect": ""
+    },
+    {
+      "id": "credentials-in-url",
+      "input": "https://user:pass@example.com/",
+      "allowPrivate": false,
+      "expect": ""
+    },
+    {
+      "id": "decimal-loopback",
+      "input": "https://2130706433/",
+      "allowPrivate": false,
+      "expect": ""
+    }
+  ],
+  "child": [
+    {
+      "id": "parent-ask-caps-full",
+      "parent": {
+        "depth": 0,
+        "permissionMode": "ask",
+        "rules": [
+          {
+            "action": "edit",
+            "resource": "/x",
+            "effect": "ask"
+          }
+        ]
+      },
+      "spec": {
+        "permissionMode": "full",
+        "rules": []
+      },
+      "expectMode": "ask",
+      "expectRules": [
+        {
+          "action": "edit",
+          "resource": "/x",
+          "effect": "ask"
+        }
+      ]
+    },
+    {
+      "id": "parent-full-child-ask",
+      "parent": {
+        "depth": 0,
+        "permissionMode": "full",
+        "rules": []
+      },
+      "spec": {
+        "permissionMode": "ask",
+        "rules": []
+      },
+      "expectMode": "ask",
+      "expectRules": []
+    },
+    {
+      "id": "parent-allow-not-inherited",
+      "parent": {
+        "depth": 0,
+        "permissionMode": "full",
+        "rules": [
+          {
+            "action": "read",
+            "resource": "*",
+            "effect": "allow"
+          }
+        ]
+      },
+      "spec": {
+        "permissionMode": "full",
+        "rules": []
+      },
+      "expectMode": "full",
+      "expectRules": []
+    },
+    {
+      "id": "depth-cap",
+      "parent": {
+        "depth": 1,
+        "permissionMode": "full",
+        "rules": []
+      },
+      "spec": {
+        "permissionMode": "full",
+        "rules": []
+      },
+      "expectOk": false
+    }
+  ]
+}

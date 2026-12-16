@@ -29,11 +29,16 @@
     }
   };
   const ACCESS_LEVELS = ["read", "write", "deploy", "destructive"];
-  const clean = (value, max = 500) => String(value ?? "").trim().slice(0, max);
+  const clean = (value, max = 500) => (typeof value === "string" || typeof value === "number" ? String(value).trim().slice(0, max) : "");
   const idPart = (value, label) => {
-    const text = clean(value, 200);
-    if (!/^[A-Za-z0-9_.-]+$/.test(text) || text === "." || text === "..") throw new Error(`Invalid ${label}.`);
-    return encodeURIComponent(text);
+    const raw = typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+    if (raw.length > 200 || !/^[A-Za-z0-9_.-]+$/.test(raw) || /^\.+$/.test(raw)) throw new Error(`Invalid ${label}.`);
+    return encodeURIComponent(raw);
+  };
+  const positiveInt = (value, label) => {
+    const parsed = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1e12) throw new Error(`Invalid ${label}: a positive integer ID is required.`);
+    return parsed;
   };
   const pathPart = (value, label) => {
     const text = clean(value, 500);
@@ -54,10 +59,12 @@
   };
   const redact = (value, secret = "") => {
     let text = String(value ?? "");
-    if (secret) text = text.split(secret).join("[redacted]");
+    for (const item of Array.isArray(secret) ? secret : [secret]) if (item) text = text.split(String(item)).join("[redacted]");
     return text
       .replace(/\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[redacted]")
-      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, "Bearer [redacted]")
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]")
+      .replace(/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth|authorization|code|code_verifier|key|password|passwd|secret|session|signature|token)=)[^&#\s"']+/gi, "$1[redacted]")
+      .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|client[_-]?secret|code[_-]?verifier|cookie|credential|password|passwd|private[_-]?key|secret|session|set-cookie|token)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&]+)/gi, "$1$2[redacted]")
       .slice(0, 2000);
   };
   function defaultPolicy() { return { read: true, write: false, deploy: false, destructive: false }; }
@@ -76,7 +83,7 @@
       status: ["disconnected", "setup-required", "connected", "error"].includes(source.status) ? source.status : "disconnected",
       method: ["token", "oauth"].includes(source.method) ? source.method : "",
       token: clean(source.token, 4096),
-      refreshToken: clean(source.refreshToken, 4096),
+      refreshToken: "", // Refresh tokens are not retained; reconnect when access expires.
       clientId: clean(source.clientId, 300),
       accountId: clean(source.accountId, 200),
       accountName: clean(source.accountName, 200),
@@ -96,12 +103,15 @@
   function emptyStore() {
     return { version: 1, github: normalizeConnection("github", {}), cloudflare: normalizeConnection("cloudflare", {}) };
   }
+  const corruptStores = new WeakSet();
   function parseStore(text) {
     try {
       const raw = JSON.parse(text || "{}");
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("invalid store");
       return { version: 1, github: normalizeConnection("github", raw.github), cloudflare: normalizeConnection("cloudflare", raw.cloudflare) };
-    } catch { return emptyStore(); }
+    } catch { const empty = emptyStore(); corruptStores.add(empty); return empty; }
   }
+  function assertService(service) { if (!Object.prototype.hasOwnProperty.call(SERVICES, service)) throw new Error(`Unknown connection service: ${clean(service, 40)}`); }
   function memoryStorage() {
     const map = new Map();
     return { getItem: (k) => map.has(k) ? map.get(k) : null, setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
@@ -111,47 +121,86 @@
       this.persistent = options.persistent || (typeof localStorage !== "undefined" ? localStorage : memoryStorage());
       this.session = options.session || (typeof sessionStorage !== "undefined" ? sessionStorage : memoryStorage());
       this.data = emptyStore();
+      this.generations = { github: 0, cloudflare: 0 };
       this.load();
     }
     load() {
       const persistent = parseStore(this.safeGet(this.persistent, STORAGE_KEY));
       const session = parseStore(this.safeGet(this.session, SESSION_KEY));
       for (const service of Object.keys(SERVICES)) {
-        this.data[service] = session[service].token ? session[service] : persistent[service];
+        const score = (c, storageName) => (c.token ? 100 : 0) + (c.status === "connected" ? 50 : c.status === "setup-required" ? 10 : 0) +
+          (c.persistence === storageName ? 5 : 0) + Math.min(4, Math.floor((c.connectedAt || 0) / 1e12));
+        this.data[service] = score(session[service], "session") > score(persistent[service], "persistent") ? session[service] : persistent[service];
       }
       return this.data;
     }
     safeGet(storage, key) { try { return storage.getItem(key); } catch { return null; } }
     safeSet(storage, key, value) { try { storage.setItem(key, value); return true; } catch { return false; } }
-    safeRemove(storage, key) { try { storage.removeItem(key); } catch { /* already unavailable */ } }
-    get(service) { return this.data[service]; }
+    safeRemove(storage, key) { try { storage.removeItem(key); return this.safeGet(storage, key) === null; } catch { return false; } }
+    get(service) { assertService(service); return this.data[service]; }
+    generation(service) { assertService(service); return this.generations[service]; }
     save(service) {
-      const connection = normalizeConnection(service, this.data[service]);
-      this.data[service] = connection;
+      assertService(service);
+      const previous = this.data[service];
+      const connection = normalizeConnection(service, previous);
       const target = connection.persistence === "persistent" ? this.persistent : this.session;
       const other = connection.persistence === "persistent" ? this.session : this.persistent;
       const key = connection.persistence === "persistent" ? STORAGE_KEY : SESSION_KEY;
       const otherKey = connection.persistence === "persistent" ? SESSION_KEY : STORAGE_KEY;
       const existing = parseStore(this.safeGet(target, key));
-      existing[service] = connection;
-      if (!this.safeSet(target, key, JSON.stringify(existing))) throw new Error("Connection storage is unavailable or full.");
+      if (corruptStores.has(existing)) throw new Error("Connection storage is corrupt; disconnect/reset connections before saving a new credential.");
       const otherData = parseStore(this.safeGet(other, otherKey));
-      if (otherData[service].token || otherData[service].status !== "disconnected") {
-        otherData[service] = normalizeConnection(service, { expectedAccount: connection.expectedAccount });
-        this.safeSet(other, otherKey, JSON.stringify(otherData));
+      const otherNeedsCleanup = Boolean(otherData[service].token || otherData[service].refreshToken || otherData[service].clientId ||
+        otherData[service].accountId || otherData[service].status !== "disconnected");
+      existing[service] = connection;
+      if (!this.safeSet(target, key, JSON.stringify(existing))) {
+        this.data[service] = previous;
+        throw new Error("Connection storage is unavailable or full.");
       }
+      if (otherNeedsCleanup) {
+        otherData[service] = normalizeConnection(service, { expectedAccount: connection.expectedAccount });
+        if (!this.safeSet(other, otherKey, JSON.stringify(otherData))) {
+          this.data[service] = previous;
+          throw new Error("Connection storage cleanup failed; credential was not activated.");
+        }
+      }
+      this.data[service] = connection;
       return connection;
     }
-    set(service, patch) { Object.assign(this.data[service], patch || {}); return this.save(service); }
+    set(service, patch) {
+      assertService(service);
+      const previous = this.data[service];
+      const next = { ...previous, ...(patch || {}) };
+      if (patch && Object.prototype.hasOwnProperty.call(patch, "token") && patch.token !== previous.token) this.generations[service]++;
+      this.data[service] = next;
+      try { return this.save(service); } catch (error) { this.data[service] = previous; throw error; }
+    }
     disconnect(service) {
-      const expectedAccount = this.data[service].expectedAccount;
-      this.data[service] = normalizeConnection(service, { expectedAccount, status: "disconnected" });
+      assertService(service);
+      const previous = this.data[service];
+      const disconnected = normalizeConnection(service, { expectedAccount: previous.expectedAccount, status: "disconnected" });
+      this.generations[service]++;
       for (const [storage, key] of [[this.persistent, STORAGE_KEY], [this.session, SESSION_KEY]]) {
         const data = parseStore(this.safeGet(storage, key));
-        data[service] = this.data[service];
-        this.safeSet(storage, key, JSON.stringify(data));
+        data[service] = disconnected;
+        if (!this.safeSet(storage, key, JSON.stringify(data))) {
+          this.data[service] = previous;
+          throw new Error("Disconnect failed because connection storage could not be updated. The credential may still be stored.");
+        }
       }
-      return this.data[service];
+      this.data[service] = disconnected;
+      return disconnected;
+    }
+    resetAll() {
+      this.generations.github++; this.generations.cloudflare++;
+      const ok = [
+        this.safeRemove(this.persistent, STORAGE_KEY),
+        this.safeRemove(this.session, SESSION_KEY),
+        this.safeRemove(this.persistent, AUDIT_KEY)
+      ].every(Boolean);
+      this.data = emptyStore();
+      if (!ok) throw new Error("Connection reset failed because storage could not be cleared.");
+      return true;
     }
     audit(entry) {
       let rows = [];
@@ -162,14 +211,14 @@
         access: clean(entry.access, 40), resource: redact(entry.resource, entry.secret || "").slice(0, 300),
         result: clean(entry.result, 80), detail: redact(entry.detail, entry.secret || "").slice(0, 500)
       });
-      this.safeSet(this.persistent, AUDIT_KEY, JSON.stringify(rows.slice(0, 200)));
+      if (!this.safeSet(this.persistent, AUDIT_KEY, JSON.stringify(rows.slice(0, 200)))) throw new Error("Connection audit storage is unavailable.");
       return rows[0];
     }
     auditLog() {
       try { const rows = JSON.parse(this.safeGet(this.persistent, AUDIT_KEY) || "[]"); return Array.isArray(rows) ? rows.slice(0, 200) : []; }
       catch { return []; }
     }
-    clearAudit() { this.safeRemove(this.persistent, AUDIT_KEY); }
+    clearAudit() { if (!this.safeRemove(this.persistent, AUDIT_KEY)) throw new Error("Connection audit could not be cleared."); }
   }
   class ConnectionError extends Error {
     constructor(message, details = {}) {
@@ -180,10 +229,11 @@
   }
   function parseRateLimit(headers) {
     const get = (name) => headers && typeof headers.get === "function" ? headers.get(name) : headers && headers[name];
-    const retry = Number(get("retry-after"));
-    const reset = Number(get("x-ratelimit-reset"));
-    const limit = Number(get("x-ratelimit-limit"));
-    const remaining = Number(get("x-ratelimit-remaining"));
+    const numberOrNaN = (name) => { const raw = get(name); return raw === null || raw === undefined || raw === "" ? NaN : Number(raw); };
+    const retry = numberOrNaN("retry-after");
+    const reset = numberOrNaN("x-ratelimit-reset");
+    const limit = numberOrNaN("x-ratelimit-limit");
+    const remaining = numberOrNaN("x-ratelimit-remaining");
     if (![retry, reset, limit, remaining].some(Number.isFinite)) return null;
     return {
       limit: Number.isFinite(limit) ? limit : 0,
@@ -217,7 +267,7 @@
     if (!value || typeof value !== "object") return typeof value === "string" ? redact(value).slice(0, 4000) : value;
     const keep = {};
     for (const [key, item] of Object.entries(value).slice(0, 80)) {
-      if (/token|secret|password|authorization|private_key/i.test(key)) continue;
+      if (key !== "tokenStatus" && /token|secret|password|authorization|private[_-]?key|api[_-]?key|credential|cookie|session|verifier|^(auth|code)$/i.test(key)) continue;
       keep[key] = summarize(item, depth + 1);
     }
     return keep;
@@ -283,9 +333,13 @@
       this.timeoutMs = options.timeoutMs || 30000;
     }
     async request(service, path, options = {}) {
+      assertService(service);
       const connection = this.store.get(service);
       const anonymous = options.anonymous === true;
       if (!anonymous && (!connection || !connection.token)) throw new ConnectionError(`${SERVICES[service].label} is not connected in AgentForge.`, { kind: "setup-required" });
+      if (!anonymous && options.allowUnverified !== true && connection.status !== "connected") {
+        throw new ConnectionError(`${SERVICES[service].label} connection is not verified (status: ${connection.status}). Verify it before use.`, { kind: "setup-required" });
+      }
       const access = options.access || "read";
       if (!anonymous && !normalizePolicy(connection.policy)[access]) {
         throw new ConnectionError(`${SERVICES[service].label} ${access} access is disabled in AgentForge connection policy.`, { kind: "policy" });
@@ -310,24 +364,26 @@
           method: options.method || "GET", headers, body, signal: controller.signal, credentials: "omit", redirect: "error"
         });
         const text = await readBounded(response);
-        let data = {};
-        if (text) { try { data = JSON.parse(text); } catch { data = { message: redact(text, connection.token) }; } }
+        let data = {}, parseFailed = false;
+        if (text) { try { data = JSON.parse(text); } catch { parseFailed = true; data = { message: redact(text, connection.token) }; } }
         const rateLimit = parseRateLimit(response.headers);
-        if (rateLimit && !anonymous) this.store.set(service, { rateLimit, lastCheckedAt: Date.now() });
-        const scopes = response.headers && response.headers.get ? response.headers.get("x-oauth-scopes") : "";
-        if (service === "github" && scopes && !anonymous) this.store.set(service, { scopes: scopes.split(",").map((x) => x.trim()).filter(Boolean) });
-        if (!response.ok || (service === "cloudflare" && data && data.success === false)) {
+        try {
+          if (rateLimit && !anonymous) this.store.set(service, { rateLimit, lastCheckedAt: Date.now() });
+          const scopes = response.headers && response.headers.get ? response.headers.get("x-oauth-scopes") : "";
+          if (service === "github" && scopes && !anonymous) this.store.set(service, { scopes: scopes.split(",").map((x) => x.trim()).filter(Boolean) });
+        } catch { /* Metadata persistence must not flip a completed API operation. */ }
+        if (!response.ok || parseFailed || (service === "cloudflare" && (!data || data.success !== true))) {
           const errors = service === "cloudflare" && Array.isArray(data.errors) ? data.errors.map((e) => e.message).filter(Boolean).join("; ") : "";
-          const message = redact(errors || data.message || `HTTP ${response.status}`, connection.token);
+          const message = redact(errors || (parseFailed && response.ok ? "Provider returned invalid JSON." : data.message) || `HTTP ${response.status}`, connection.token);
           const kind = response.status === 401 ? "auth" : response.status === 403 && /rate limit/i.test(message) ? "rate-limit"
             : response.status === 429 ? "rate-limit" : response.status === 403 ? "permission" : response.status === 404 ? "not-found" : "api";
           throw new ConnectionError(message, { status: response.status, kind, rateLimit, retryAfterSeconds: rateLimit ? rateLimit.retryAfterSeconds : 0 });
         }
-        this.store.audit({ service, action: options.action || resource, access, resource, result: "success", secret: connection.token });
+        try { this.store.audit({ service, action: options.action || resource, access, resource, result: "success", secret: connection.token }); } catch { /* Operation already completed. */ }
         return service === "cloudflare" && data && Object.prototype.hasOwnProperty.call(data, "result") ? data.result : data;
       } catch (error) {
         const wrapped = error instanceof ConnectionError ? error : new ConnectionError(redact(error.message || "Connection failed.", connection.token), { kind: controller.signal.aborted ? "cancelled" : "network" });
-        this.store.audit({ service, action: options.action || resource, access, resource, result: "error", detail: wrapped.message, secret: connection.token });
+        try { this.store.audit({ service, action: options.action || resource, access, resource, result: "error", detail: wrapped.message, secret: connection.token }); } catch { /* Preserve original error. */ }
         throw wrapped;
       } finally {
         clearTimeout(timer);
@@ -340,25 +396,49 @@
       return summarize({ owner: data.owner && data.owner.login, repository: data.full_name, private: data.private, defaultBranch: data.default_branch, htmlUrl: data.html_url, authenticated: false });
     }
     async verify(service, signal) {
+      assertService(service);
+      const generation = this.store.generation(service);
+      const tokenAtStart = this.store.get(service).token;
+      const assertCurrent = () => {
+        if (this.store.generation(service) !== generation || this.store.get(service).token !== tokenAtStart) {
+          throw new ConnectionError("Connection changed during verification; result discarded.", { kind: "cancelled" });
+        }
+      };
       if (service === "github") {
-        const user = await this.request(service, "/user", { signal, action: "github_verify" });
+        const user = await this.request(service, "/user", { signal, action: "github_verify", allowUnverified: true });
+        assertCurrent();
         const expected = clean(this.store.get(service).expectedAccount, 100);
         const login = clean(user.login, 100);
-        if (expected && login.toLowerCase() !== expected.toLowerCase()) {
-          this.store.set(service, { status: "error", error: `Connected account is ${login}, expected ${expected}.`, lastCheckedAt: Date.now() });
-          throw new ConnectionError(`Connected GitHub account is ${login}, not expected ${expected}. Disconnect or change the expected account.`, { kind: "account-mismatch" });
+        if (!login || (expected && login.toLowerCase() !== expected.toLowerCase())) {
+          this.store.set(service, { status: "error", error: `Connected account is ${login || "unknown"}, expected ${expected}.`, lastCheckedAt: Date.now() });
+          throw new ConnectionError(`Connected GitHub account is ${login || "unknown"}, not expected ${expected}. Disconnect or change the expected account.`, { kind: "account-mismatch" });
         }
         this.store.set(service, { status: "connected", accountId: String(user.id || ""), accountName: login, error: "", lastCheckedAt: Date.now() });
         return summarize({ login, id: user.id, name: user.name, htmlUrl: user.html_url, type: user.type });
       }
-      const verified = await this.request(service, "/user/tokens/verify", { signal, action: "cloudflare_verify_token" });
-      const accounts = await this.request(service, "/accounts?per_page=50", { signal, action: "cloudflare_list_accounts" });
-      const first = Array.isArray(accounts) ? accounts[0] : null;
+      const verified = await this.request(service, "/user/tokens/verify", { signal, action: "cloudflare_verify_token", allowUnverified: true });
+      const accounts = await this.request(service, "/accounts?per_page=50", { signal, action: "cloudflare_list_accounts", allowUnverified: true });
+      assertCurrent();
+      const tokenStatus = clean(verified && verified.status, 40).toLowerCase();
+      if (tokenStatus !== "active") {
+        this.store.set(service, { status: "error", error: `Cloudflare token status is ${tokenStatus || "unknown"}, not active.`, lastCheckedAt: Date.now() });
+        throw new ConnectionError("Cloudflare token is not active.", { kind: "auth" });
+      }
+      if (!Array.isArray(accounts) || !accounts.length) {
+        this.store.set(service, { status: "error", error: "Cloudflare token has no accessible accounts.", lastCheckedAt: Date.now() });
+        throw new ConnectionError("Cloudflare token has no accessible accounts.", { kind: "account-mismatch" });
+      }
+      const entered = clean(this.store.get(service).accountId, 200);
+      const matched = entered ? accounts.find((a) => clean(a && a.id, 200) === entered) : accounts[0];
+      if (!matched) {
+        this.store.set(service, { status: "error", error: "Entered Cloudflare account ID is not accessible with this token.", lastCheckedAt: Date.now() });
+        throw new ConnectionError("Entered Cloudflare account ID is not accessible with this token.", { kind: "account-mismatch" });
+      }
       this.store.set(service, {
-        status: "connected", accountId: this.store.get(service).accountId || clean(first && first.id, 200),
-        accountName: clean(first && first.name, 200), error: "", lastCheckedAt: Date.now()
+        status: "connected", accountId: clean(matched.id, 200),
+        accountName: clean(matched.name, 200), error: "", lastCheckedAt: Date.now()
       });
-      return summarize({ tokenStatus: verified && verified.status, accounts: Array.isArray(accounts) ? accounts.map((a) => ({ id: a.id, name: a.name })) : [] });
+      return summarize({ tokenStatus, accounts: accounts.map((a) => ({ id: a.id, name: a.name })) });
     }
     accountId(service, args) {
       const value = clean(args.account_id, 200) || this.store.get(service).accountId;
@@ -369,6 +449,10 @@
       const info = toolInfo(name);
       if (!info) throw new Error(`Unknown connection tool: ${name}`);
       const service = info.service, access = info.access;
+      if (!["github_account", "cloudflare_account"].includes(name)) {
+        const connection = this.store.get(service);
+        if (!connection.token || connection.status !== "connected") throw new ConnectionError(`${SERVICES[service].label} connection is not verified.`, { kind: "setup-required" });
+      }
       const page = num(args.page, 1, 1, 10000), perPage = num(args.per_page, 30, 1, 100);
       const ghRepo = () => `/repos/${idPart(args.owner, "owner")}/${idPart(args.repo, "repository")}`;
       const cfAccount = () => `/accounts/${this.accountId(service, args)}`;
@@ -382,29 +466,29 @@
           break;
         case "github_get_repository": result = await this.request(service, ghRepo(), { access, signal, action: name }); break;
         case "github_list_issues": result = await this.request(service, `${ghRepo()}/issues${query({ state: clean(args.state, 20) || "open", page, per_page: perPage })}`, { access, signal, action: name }); break;
-        case "github_get_issue": result = await this.request(service, `${ghRepo()}/issues/${num(args.number, 0, 1, 1e9)}`, { access, signal, action: name }); break;
+        case "github_get_issue": result = await this.request(service, `${ghRepo()}/issues/${positiveInt(args.number, "issue/pull request number")}`, { access, signal, action: name }); break;
         case "github_create_issue": result = await this.request(service, `${ghRepo()}/issues`, { access, signal, action: name, method: "POST", body: { title: clean(args.title, 500), body: clean(args.body, 60000), labels: Array.isArray(args.labels) ? args.labels.map((x) => clean(x, 100)).slice(0, 20) : undefined } }); break;
-        case "github_comment_issue": result = await this.request(service, `${ghRepo()}/issues/${num(args.number, 0, 1, 1e9)}/comments`, { access, signal, action: name, method: "POST", body: { body: clean(args.body, 60000) } }); break;
-        case "github_update_issue": result = await this.request(service, `${ghRepo()}/issues/${num(args.number, 0, 1, 1e9)}`, { access, signal, action: name, method: "PATCH", body: { title: args.title ? clean(args.title, 500) : undefined, body: args.body ? clean(args.body, 60000) : undefined, state: ["open", "closed"].includes(args.state) ? args.state : undefined } }); break;
+        case "github_comment_issue": result = await this.request(service, `${ghRepo()}/issues/${positiveInt(args.number, "issue/pull request number")}/comments`, { access, signal, action: name, method: "POST", body: { body: clean(args.body, 60000) } }); break;
+        case "github_update_issue": result = await this.request(service, `${ghRepo()}/issues/${positiveInt(args.number, "issue/pull request number")}`, { access, signal, action: name, method: "PATCH", body: { title: args.title ? clean(args.title, 500) : undefined, body: args.body ? clean(args.body, 60000) : undefined, state: ["open", "closed"].includes(args.state) ? args.state : undefined } }); break;
         case "github_list_pull_requests": result = await this.request(service, `${ghRepo()}/pulls${query({ state: clean(args.state, 20) || "open", page, per_page: perPage })}`, { access, signal, action: name }); break;
-        case "github_get_pull_request": result = await this.request(service, `${ghRepo()}/pulls/${num(args.number, 0, 1, 1e9)}`, { access, signal, action: name }); break;
+        case "github_get_pull_request": result = await this.request(service, `${ghRepo()}/pulls/${positiveInt(args.number, "issue/pull request number")}`, { access, signal, action: name }); break;
         case "github_create_pull_request": result = await this.request(service, `${ghRepo()}/pulls`, { access, signal, action: name, method: "POST", body: { title: clean(args.title, 500), head: clean(args.head, 300), base: clean(args.base, 300), body: clean(args.body, 60000), draft: args.draft === true } }); break;
         case "github_review_pull_request": {
           const event = clean(args.event, 30).toUpperCase();
           if (!["APPROVE", "REQUEST_CHANGES", "COMMENT"].includes(event)) throw new Error("Review event must be APPROVE, REQUEST_CHANGES, or COMMENT.");
-          result = await this.request(service, `${ghRepo()}/pulls/${num(args.number, 0, 1, 1e9)}/reviews`, { access, signal, action: name, method: "POST", body: { event, body: clean(args.body, 60000) } });
+          result = await this.request(service, `${ghRepo()}/pulls/${positiveInt(args.number, "issue/pull request number")}/reviews`, { access, signal, action: name, method: "POST", body: { event, body: clean(args.body, 60000) } });
           break;
         }
         case "github_list_actions_runs": result = await this.request(service, `${ghRepo()}/actions/runs${query({ page, per_page: perPage })}`, { access, signal, action: name }); break;
         case "github_list_workflows": result = await this.request(service, `${ghRepo()}/actions/workflows${query({ page, per_page: perPage })}`, { access, signal, action: name }); break;
         case "github_dispatch_workflow": result = await this.request(service, `${ghRepo()}/actions/workflows/${idPart(args.workflow_id, "workflow")}/dispatches`, { access, signal, action: name, method: "POST", body: { ref: clean(args.ref, 300), inputs: args.inputs && typeof args.inputs === "object" && !Array.isArray(args.inputs) ? summarize(args.inputs) : undefined } }); break;
-        case "github_rerun_actions_run": result = await this.request(service, `${ghRepo()}/actions/runs/${num(args.run_id, 0, 1, 1e12)}/rerun`, { access, signal, action: name, method: "POST", body: {} }); break;
-        case "github_cancel_actions_run": result = await this.request(service, `${ghRepo()}/actions/runs/${num(args.run_id, 0, 1, 1e12)}/cancel`, { access, signal, action: name, method: "POST", body: {} }); break;
+        case "github_rerun_actions_run": result = await this.request(service, `${ghRepo()}/actions/runs/${positiveInt(args.run_id, "workflow run ID")}/rerun`, { access, signal, action: name, method: "POST", body: {} }); break;
+        case "github_cancel_actions_run": result = await this.request(service, `${ghRepo()}/actions/runs/${positiveInt(args.run_id, "workflow run ID")}/cancel`, { access, signal, action: name, method: "POST", body: {} }); break;
         case "github_list_releases": result = await this.request(service, `${ghRepo()}/releases${query({ page, per_page: perPage })}`, { access, signal, action: name }); break;
         case "github_create_release": result = await this.request(service, `${ghRepo()}/releases`, { access, signal, action: name, method: "POST", body: { tag_name: clean(args.tag_name, 200), name: clean(args.name, 500) || clean(args.tag_name, 200), body: clean(args.body, 60000), draft: args.draft === true, prerelease: args.prerelease === true } }); break;
-        case "github_delete_release": result = await this.request(service, `${ghRepo()}/releases/${num(args.release_id, 0, 1, 1e12)}`, { access, signal, action: name, method: "DELETE" }); break;
+        case "github_delete_release": result = await this.request(service, `${ghRepo()}/releases/${positiveInt(args.release_id, "release ID")}`, { access, signal, action: name, method: "DELETE" }); break;
         case "cloudflare_account": result = await this.verify(service, signal); break;
-        case "cloudflare_list_zones": result = await this.request(service, `/zones${query({ account_id: clean(args.account_id, 200) || this.store.get(service).accountId, name: clean(args.name, 300), page, per_page: perPage })}`, { access, signal, action: name }); break;
+        case "cloudflare_list_zones": result = await this.request(service, `/zones${query({ account_id: args.account_id ? decodeURIComponent(idPart(args.account_id, "Cloudflare account ID")) : this.store.get(service).accountId, name: clean(args.name, 300), page, per_page: perPage })}`, { access, signal, action: name }); break;
         case "cloudflare_get_zone": result = await this.request(service, `/zones/${idPart(args.zone_id, "zone ID")}`, { access, signal, action: name }); break;
         case "cloudflare_list_dns_records": result = await this.request(service, `/zones/${idPart(args.zone_id, "zone ID")}/dns_records${query({ type: clean(args.type, 20), name: clean(args.name, 500), page, per_page: perPage })}`, { access, signal, action: name }); break;
         case "cloudflare_create_dns_record":
@@ -441,46 +525,79 @@
       }
       return summarize(result === undefined || result === "" ? { ok: true } : result);
     }
+    async oauthFetch(url, options = {}) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error("OAuth request timed out.")), this.timeoutMs);
+      const onAbort = () => controller.abort(options.signal.reason || new Error("Cancelled."));
+      if (options.signal) {
+        if (options.signal.aborted) controller.abort(options.signal.reason || new Error("Cancelled."));
+        else options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
+        const response = await this.fetch(url, { ...options, signal: controller.signal, credentials: "omit", redirect: "error" });
+        const text = await readBounded(response);
+        let data;
+        try { data = JSON.parse(text || "{}"); } catch { throw new ConnectionError("OAuth provider returned invalid JSON.", { status: response.status, kind: "oauth" }); }
+        return { response, data };
+      } finally {
+        clearTimeout(timer);
+        if (options.signal) options.signal.removeEventListener("abort", onAbort);
+      }
+    }
     async githubDeviceStart(clientId, scopes, signal) {
       const id = clean(clientId, 300);
       if (!id) throw new Error("Enter your GitHub App/OAuth client ID first. No client secret is needed for device flow.");
-      const response = await this.fetch("https://github.com/login/device/code", {
-        method: "POST", credentials: "omit", signal,
+      const { response, data } = await this.oauthFetch("https://github.com/login/device/code", {
+        method: "POST", signal,
         headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ client_id: id, scope: (scopes || []).join(" ") })
       });
-      const data = JSON.parse(await readBounded(response) || "{}");
-      if (!response.ok || !data.device_code) throw new ConnectionError(redact(data.error_description || data.error || "GitHub device flow could not start."), { status: response.status, kind: "oauth" });
-      return data;
+      if (!response.ok || !data.device_code || !data.user_code) throw new ConnectionError(redact(data.error_description || data.error || "GitHub device flow could not start."), { status: response.status, kind: "oauth" });
+      let verification;
+      try { verification = new URL(data.verification_uri); } catch { throw new ConnectionError("GitHub returned an invalid verification URL.", { kind: "oauth" }); }
+      if (verification.protocol !== "https:" || verification.hostname !== "github.com") throw new ConnectionError("GitHub returned an untrusted verification URL.", { kind: "oauth" });
+      return { ...data, verification_uri: verification.toString(),
+        expires_in: Math.min(1800, Math.max(60, Number(data.expires_in) || 900)),
+        interval: Math.min(60, Math.max(5, Number(data.interval) || 5)) };
     }
     async githubDevicePoll(clientId, deviceCode, signal) {
-      const response = await this.fetch("https://github.com/login/oauth/access_token", {
-        method: "POST", credentials: "omit", signal,
+      const id = clean(clientId, 300), code = clean(deviceCode, 1000);
+      if (!id || !code) throw new Error("GitHub device authorization is incomplete.");
+      const { response, data } = await this.oauthFetch("https://github.com/login/oauth/access_token", {
+        method: "POST", signal,
         headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ client_id: clean(clientId, 300), device_code: clean(deviceCode, 1000), grant_type: "urn:ietf:params:oauth:grant-type:device_code" })
+        body: new URLSearchParams({ client_id: id, device_code: code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" })
       });
-      const data = JSON.parse(await readBounded(response) || "{}");
-      if (data.access_token) return data;
+      if (response.ok && data.access_token) return data;
       if (["authorization_pending", "slow_down"].includes(data.error)) return data;
       throw new ConnectionError(redact(data.error_description || data.error || "GitHub authorization failed."), { status: response.status, kind: "oauth" });
     }
     cloudflareOAuthUrl(clientId, redirectUri, scopes, state, challenge) {
+      const id = clean(clientId, 300), redirect = clean(redirectUri, 1000), stateValue = clean(state, 200), challengeValue = clean(challenge, 200);
+      if (!id || !redirect || stateValue.length < 32 || challengeValue.length < 32) throw new Error("Cloudflare OAuth client ID, redirect URI, state, and PKCE challenge are required.");
+      let parsed;
+      try { parsed = new URL(redirect); } catch { throw new Error("Cloudflare OAuth redirect URI is invalid."); }
+      if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname))) {
+        throw new Error("Cloudflare OAuth redirect URI must use HTTPS (or localhost for development).");
+      }
       const url = new URL("https://dash.cloudflare.com/oauth2/auth");
       url.searchParams.set("response_type", "code");
-      url.searchParams.set("client_id", clean(clientId, 300));
-      url.searchParams.set("redirect_uri", clean(redirectUri, 1000));
+      url.searchParams.set("client_id", id);
+      url.searchParams.set("redirect_uri", redirect);
       url.searchParams.set("scope", (scopes || []).join(" "));
-      url.searchParams.set("state", clean(state, 200));
-      if (challenge) { url.searchParams.set("code_challenge", challenge); url.searchParams.set("code_challenge_method", "S256"); }
+      url.searchParams.set("state", stateValue);
+      url.searchParams.set("code_challenge", challengeValue);
+      url.searchParams.set("code_challenge_method", "S256");
       return url.toString();
     }
     async cloudflareOAuthExchange(clientId, redirectUri, code, verifier, signal) {
-      const response = await this.fetch("https://dash.cloudflare.com/oauth2/token", {
-        method: "POST", credentials: "omit", signal,
+      const id = clean(clientId, 300), redirect = clean(redirectUri, 1000), authCode = clean(code, 2000), verifierValue = clean(verifier, 500);
+      if (!id || !redirect || !authCode || verifierValue.length < 32) throw new Error("Cloudflare OAuth exchange is incomplete; start authorization again.");
+      const { response, data } = await this.oauthFetch("https://dash.cloudflare.com/oauth2/token", {
+        method: "POST", signal,
         headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "authorization_code", client_id: clean(clientId, 300), redirect_uri: clean(redirectUri, 1000), code: clean(code, 2000), code_verifier: clean(verifier, 500) })
+        body: new URLSearchParams({ grant_type: "authorization_code", client_id: id, redirect_uri: redirect, code: authCode, code_verifier: verifierValue })
       });
-      const data = JSON.parse(await readBounded(response) || "{}");
       if (!response.ok || !data.access_token) throw new ConnectionError(redact(data.error_description || data.error || "Cloudflare OAuth exchange failed. Your OAuth client may require a confidential client secret; use a scoped API token instead."), { status: response.status, kind: "oauth" });
       return data;
     }

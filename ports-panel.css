@@ -46,3 +46,12 @@
 }
 /* Keep every sidebar section reachable when System gains another item. */
 .sidebar>*{flex:0 0 auto}
+
+/* Motion polish: port rows and status messages. */
+.ports-row,.ports-managed,.ports-message{transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .18s ease,border-color .18s ease}
+.ports-row,.ports-managed{animation:motion-row-in .3s cubic-bezier(.22,1,.36,1) both}
+.ports-message.success{animation:motion-box-in .32s cubic-bezier(.2,1.25,.32,1) both}
+.ports-message.error{animation:motion-error-in .34s cubic-bezier(.22,1,.36,1) both}
+@media(hover:hover) and (pointer:fine){.ports-row:hover,.ports-managed:hover{transform:translate3d(3px,0,0)}}
+@media(prefers-reduced-motion:reduce){.ports-row,.ports-managed,.ports-message{animation:none;transition:none}}
+html[data-motion="reduced"] .ports-row,html[data-motion="reduced"] .ports-managed,html[data-motion="reduced"] .ports-message{animation:none;transition:none}

@@ -158,6 +158,9 @@ class PortManager {
     this.spawn = options.spawn || childProcess.spawn;
     this.fs = options.fs || fs;
     this.onEvent = typeof options.onEvent === "function" ? options.onEvent : () => {};
+    this.confirmAction = typeof options.confirmAction === "function" ? options.confirmAction : null;
+    this.approvalGeneration = 0;
+    this.approvalAttempts = [];
     this.servers = new Map();
     this.forwards = new Map();
     this.auditLog = [];
@@ -177,6 +180,30 @@ class PortManager {
     this.auditLog = this.auditLog.slice(0, MAX_AUDIT);
     this.onEvent({ type: "ports-audit", entry });
     return entry;
+  }
+  async requireNativeApproval(action, detail = {}) {
+    const now = Date.now();
+    this.approvalAttempts = this.approvalAttempts.filter((at) => now - at < 60000);
+    if (this.approvalAttempts.length >= 20) throw new Error("Too many port approval requests; wait and try again.");
+    this.approvalAttempts.push(now);
+    if (!this.confirmAction) {
+      this.audit(action, { ...detail, decision: "denied", message: "Native approval unavailable" });
+      throw new Error("Native main-process approval is unavailable; action denied (fail-closed).");
+    }
+    const generation = this.approvalGeneration;
+    let confirmed = false;
+    try {
+      confirmed = await this.confirmAction({
+        scope: "ports", action,
+        reason: detail.reason || "This port action needs your approval.",
+        args: detail.args || {}
+      }) === true;
+    } catch { confirmed = false; }
+    if (!confirmed || generation !== this.approvalGeneration) {
+      this.audit(action, { ...detail, decision: "denied", message: generation !== this.approvalGeneration ? "Approval invalidated by kill switch" : "Denied in native dialog" });
+      throw new Error("Port action denied in native approval dialog.");
+    }
+    this.audit(action, { ...detail, decision: "approved", message: "Approved once in native main-process dialog" });
   }
   runFile(file, args, timeout = 6000) {
     return new Promise((resolve, reject) => {
@@ -282,11 +309,14 @@ class PortManager {
     };
   }
   async startDevServer(options = {}) {
-    if (options.approved !== true) throw new Error("Explicit approval is required to start a dev server.");
     if (this.servers.size >= MAX_SERVERS) throw new Error("Dev server limit reached.");
     const parsed = parseCommand(options.command);
     const cwd = this.validateCwd(options.cwd);
     const port = validPort(options.port, { allowZero: true });
+    await this.requireNativeApproval("start-dev-server", {
+      port, reason: "Start this exact dev-server command on localhost.",
+      args: { command: parsed.display, cwd, port }
+    });
     const id = crypto.randomUUID();
     const env = { ...process.env, HOST: "127.0.0.1", FORCE_COLOR: "0", NO_COLOR: "1" };
     if (port) env.PORT = String(port);
@@ -389,10 +419,14 @@ class PortManager {
     const scope = ["localhost", "lan", "public"].includes(options.scope) ? options.scope : "localhost";
     if (!targetPort) throw new Error("A valid target port is required.");
     if (scope !== "localhost") {
-      if (options.approved !== true) throw new Error("Explicit approval is required for LAN/public exposure.");
       if (!Number(options.expiresMinutes) || Number(options.expiresMinutes) > 60) {
         throw new Error("LAN/public exposure requires an expiry of 1–60 minutes.");
       }
+      await this.requireNativeApproval("start-authenticated-gateway", {
+        scope, port: listenPort, targetPort,
+        reason: "Expose this localhost service through an authenticated, expiring gateway.",
+        args: { scope, listenPort, targetPort, expiresMinutes: Number(options.expiresMinutes) }
+      });
     }
     const id = crypto.randomUUID();
     const record = {
@@ -403,8 +437,9 @@ class PortManager {
     };
     let token = "";
     if (record.authRequired) {
-      token = cleanText(options.token || crypto.randomBytes(32).toString("base64url"), 200);
-      if (token.length < 24) throw new Error("Exposure token must contain at least 24 characters.");
+      // The gateway token is always generated natively; a renderer-
+      // supplied token is ignored so it can never be chosen or known.
+      token = crypto.randomBytes(32).toString("base64url");
       record.tokenHash = hashSecret(token);
     }
     const server = scope === "localhost"
@@ -502,7 +537,6 @@ class PortManager {
     request.pipe(upstream);
   }
   async startSshTunnel(options = {}) {
-    if (options.approved !== true) throw new Error("Explicit approval is required for an SSH tunnel.");
     if (this.forwards.size >= MAX_FORWARDS) throw new Error("Forward limit reached.");
     const targetPort = validPort(options.targetPort);
     const remotePort = validPort(options.remotePort);
@@ -525,6 +559,11 @@ class PortManager {
       args.push("-i", identity);
     }
     args.push(user ? `${user}@${host}` : host);
+    await this.requireNativeApproval("start-ssh-tunnel", {
+      scope: "ssh", port: remotePort, targetPort,
+      reason: "Start this SSH tunnel with a remote localhost-only bind.",
+      args: { host, user, remotePort, targetPort, expiresMinutes: expires, identityFile: options.identityFile ? "[selected]" : "" }
+    });
     const child = this.spawn("ssh", args, { shell: false, windowsHide: true, detached: this.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const record = {
       id: crypto.randomUUID(), kind: "ssh-tunnel", scope: "ssh", targetPort,
@@ -571,13 +610,14 @@ class PortManager {
       forwards: [...this.forwards.values()].map((record) => this.publicForward(record)),
       audit: this.auditLog.slice(0, 100),
       security: {
-        defaultScope: "localhost", lanPublicRequiresApproval: true,
+        defaultScope: "localhost", lanPublicRequiresApproval: true, nativeApprovalRequired: true,
         lanPublicRequiresToken: true, lanPublicMaxMinutes: 60,
         rawUnauthenticatedExposure: false
       }
     };
   }
   async killSwitch() {
+    this.approvalGeneration += 1;
     const serverIds = [...this.servers.keys()];
     const forwardIds = [...this.forwards.keys()];
     for (const timer of this.healthTimers.values()) clearInterval(timer);

@@ -28,11 +28,14 @@
       return url.toString();
     } catch { return ""; }
   }
+  function redactUrl(value) {
+    return String(value || "").replace(/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth|authorization|code|key|password|passwd|secret|session|signature|token)=)[^&#\s"']+/gi, "$1[redacted]");
+  }
   function cleanEntry(entry) {
     if (!entry || typeof entry !== "object") return null;
     const url = normalizeBrowserUrl(entry.url);
     if (!url) return null;
-    return { url, title: String(entry.title || url).slice(0, 200), at: Number(entry.at) || Date.now() };
+    return { url: redactUrl(url), title: redactUrl(String(entry.title || url)).slice(0, 200), at: Number(entry.at) || Date.now() };
   }
   function loadStore() {
     try {
@@ -45,7 +48,7 @@
     } catch { return { bookmarks: [], history: [], audit: [] }; }
   }
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { normalizeBrowserUrl, cleanEntry, MAX_TABS };
+    module.exports = { normalizeBrowserUrl, cleanEntry, redactUrl, MAX_TABS };
     return;
   }
 
@@ -57,13 +60,14 @@
   const activeTab = () => tabs.find((tab) => tab.id === activeId) || null;
   const saveStore = () => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); } catch { /* Browser storage is optional. */ } };
   const audit = (action, url, decision) => {
-    store.audit.unshift({ action, url: String(url || "").slice(0, 500), decision, at: Date.now() });
+    store.audit.unshift({ action, url: redactUrl(url).slice(0, 500), decision, at: Date.now() });
     store.audit = store.audit.slice(0, MAX_AUDIT); saveStore();
   };
   function remember(tab) {
     if (!tab || !tab.url) return;
-    store.history = store.history.filter((item) => item.url !== tab.url);
-    store.history.unshift({ url: tab.url, title: tab.title || tab.url, at: Date.now() });
+    const safeUrl = redactUrl(tab.url);
+    store.history = store.history.filter((item) => item.url !== safeUrl);
+    store.history.unshift({ url: safeUrl, title: redactUrl(tab.title || tab.url).slice(0, 200), at: Date.now() });
     store.history = store.history.slice(0, MAX_HISTORY); saveStore();
   }
   function el(tag, className, text) {
@@ -130,7 +134,7 @@
       frame.dataset.tabId = tab.id;
       frame.title = "Web page";
       frame.referrerPolicy = "strict-origin-when-cross-origin";
-      frame.setAttribute("sandbox", "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox");
+      frame.setAttribute("sandbox", "allow-scripts allow-forms");
       frame.setAttribute("allow", "clipboard-write; fullscreen");
       frame.addEventListener("load", () => {
         tab.loading = false; clearTimeout(loadTimer);
@@ -187,14 +191,36 @@
     syncBounds();
     return Promise.resolve(true);
   }
+  function adoptAgentTab(event) {
+    const url = normalizeBrowserUrl(event.url);
+    if (!url || !event.tabId) return;
+    ensurePanel();
+    panel.hidden = false;
+    document.body.classList.add("browser-panel-open");
+    requestAnimationFrame(() => panel.classList.add("open"));
+    let tab = tabs.find((item) => item.id === event.tabId);
+    if (!tab) {
+      if (tabs.length >= MAX_TABS) { setStatus(`Browser tab limit reached (${MAX_TABS}). Close a tab first.`, "error"); return; }
+      tab = { id: String(event.tabId), url, title: event.title || url, loading: false, canGoBack: false, canGoForward: false };
+      tabs.push(tab);
+    } else {
+      tab.url = url;
+      if (event.title) tab.title = String(event.title).slice(0, 200);
+    }
+    activeId = tab.id;
+    renderTabs();
+    remember(tab);
+    syncBounds();
+  }
   function requestAgentApproval(url, options) {
     if (!url) return Promise.resolve(false);
+    if (pendingAgent) { audit("agent-open", url, "denied-pending"); return Promise.resolve(false); }
     ensurePanel();
     panel.hidden = false; document.body.classList.add("browser-panel-open");
     requestAnimationFrame(() => panel.classList.add("open"));
     pendingAgent = { url, options };
     approvalBox.hidden = false;
-    approvalBox.querySelector("p").textContent = `An agent wants to open ${url}. Approve this navigation?`;
+    approvalBox.querySelector("p").textContent = `An agent wants to open ${redactUrl(url)}. Approve this navigation?`;
     audit("agent-open", url, "pending");
     syncBounds();
     return Promise.resolve(false);
@@ -278,7 +304,7 @@
       const tab = activeTab(); if (!tab || !tab.url) return;
       const index = store.bookmarks.findIndex((item) => item.url === tab.url);
       if (index >= 0) store.bookmarks.splice(index, 1);
-      else store.bookmarks.unshift({ url: tab.url, title: tab.title || tab.url, at: Date.now() });
+      else store.bookmarks.unshift({ url: redactUrl(tab.url), title: redactUrl(tab.title || tab.url).slice(0, 200), at: Date.now() });
       store.bookmarks = store.bookmarks.slice(0, MAX_BOOKMARKS); saveStore(); renderTabs();
     });
     bookmark.dataset.browserBookmark = "";
@@ -361,7 +387,8 @@
     const api = desktop();
     if (api && api.onEvent) api.onEvent((event) => {
       if (!event || typeof event !== "object") return;
-      if (event.type === "popup") { open(event.url, { newTab: true }); return; }
+      if (event.type === "popup") { open(event.url, { source: "agent", newTab: true }); return; }
+      if (event.type === "agent-open") { adoptAgentTab(event); return; }
       if (event.type === "download-blocked") { setStatus("Download blocked for safety. Open externally if you trust this site.", "error"); audit("download", event.url, "blocked"); return; }
       const tab = tabs.find((item) => item.id === event.tabId); if (!tab) return;
       if (event.url) tab.url = event.url;
@@ -392,10 +419,26 @@
     const api = desktop();
     if (api) for (const tab of tabs) api.closeTab(tab.id).catch(() => {});
   });
+  async function resetAll() {
+    pendingAgent = null;
+    if (approvalBox) approvalBox.hidden = true;
+    store.bookmarks = []; store.history = []; store.audit = [];
+    try { localStorage.removeItem(STORAGE_KEY); } catch { /* unavailable */ }
+    const api = desktop();
+    if (api) {
+      for (const tab of tabs) await api.closeTab(tab.id).catch(() => {});
+      if (api.clearData) await api.clearData().catch(() => {});
+    }
+    tabs = []; activeId = "";
+    if (viewport) viewport.querySelectorAll("iframe").forEach((frame) => frame.remove());
+    closePanel();
+    return true;
+  }
   window.AgentForgeBrowser = Object.freeze({
     open,
     openByAgent: (url) => open(url, { source: "agent", newTab: true }),
     close: closePanel,
+    resetAll,
     audit: () => store.audit.slice()
   });
 })();

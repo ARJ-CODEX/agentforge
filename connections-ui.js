@@ -31,9 +31,9 @@
     if (!rows.length) auditCard.append(el("p", "muted", "No connection activity yet."));
     for (const row of rows.slice(0, 30)) {
       auditCard.append(el("p", "muted connection-audit-row",
-        `${new Date(row.at).toLocaleString("en-GB")} · ${row.service} · ${row.action} · ${row.access} · ${row.result}${row.detail ? ` · ${row.detail}` : ""}`));
+        `${new Date(row.at).toLocaleString("en-GB")} · ${row.service} · ${row.action} · ${row.access} · ${row.result}${row.detail ? ` · ${C.redact(row.detail)}` : ""}`));
     }
-    if (rows.length) auditCard.append(button("Clear audit log", "secondary-button compact", () => { store.clearAudit(); rerender(); }));
+    if (rows.length) auditCard.append(button("Clear audit log", "secondary-button compact", () => { try { store.clearAudit(); rerender(); } catch (error) { toast(C.redact(error.message), "error"); } }));
     main.append(auditCard);
 
     function serviceCard(service) {
@@ -85,6 +85,7 @@
         try {
           store.set(service, {
             token: token.value.trim(), method: "token", status: "setup-required", policy: readPolicy(),
+            refreshToken: "", clientId: "", scopes: [], accountName: "",
             persistence: persistence.value, expectedAccount: expected ? expected.value.trim() : connection.expectedAccount,
             accountId: accountId ? accountId.value.trim() : connection.accountId, connectedAt: Date.now(), error: ""
           });
@@ -95,7 +96,7 @@
           rerender();
         } catch (error) {
           token.value = "";
-          store.set(service, { status: "error", error: C.redact(error.message) });
+          try { store.set(service, { status: "error", error: C.redact(error.message) }); } catch { /* Preserve original error. */ }
           toast(C.redact(error.message), "error"); rerender();
         }
       });
@@ -103,12 +104,17 @@
       if (connection.token) {
         actions.append(button("Test connection", "secondary-button", async () => {
           try { await client.verify(service); toast(`${meta.label} connection is healthy.`, "success"); rerender(); }
-          catch (error) { store.set(service, { status: "error", error: C.redact(error.message) }); toast(C.redact(error.message), "error"); rerender(); }
+          catch (error) { try { store.set(service, { status: "error", error: C.redact(error.message) }); } catch { /* Preserve original error. */ } toast(C.redact(error.message), "error"); rerender(); }
         }));
         actions.append(button("Disconnect", "danger-button", () => confirmAction(`Disconnect ${meta.label}`,
           "Remove the credential from AgentForge on this device? This does not revoke it at the provider; use the provider revoke page for that.", "Disconnect", () => {
-            stopPolling(); store.disconnect(service); store.audit({ service, action: "disconnect", access: "write", resource: meta.label, result: "success" });
-            logActivity("connection", `${meta.label} disconnected locally.`); rerender();
+            stopPolling();
+            try {
+              store.disconnect(service);
+              if (service === "cloudflare") sessionStorage.removeItem("agentforge.cloudflare.oauth");
+              try { store.audit({ service, action: "disconnect", access: "write", resource: meta.label, result: "success" }); } catch { /* Credential already removed. */ }
+              logActivity("connection", `${meta.label} disconnected locally.`); rerender();
+            } catch (error) { toast(C.redact(error.message), "error"); rerender(); }
           })));
       }
       actions.append(button("Create token", "secondary-button", () => openExternal(meta.tokenUrl)),
@@ -152,7 +158,9 @@
           stopPolling();
           try {
             const policy = readPolicy(), scopes = C.githubScopesForPolicy(policy);
-            const start = await client.githubDeviceStart(clientId.value, scopes);
+            const capturedClientId = clientId.value.trim(), capturedPersistence = persistence.value;
+            const capturedExpected = expected.value.trim() || C.DEFAULT_GITHUB_ACCOUNT;
+            const start = await client.githubDeviceStart(capturedClientId, scopes);
             status.textContent = `Open ${start.verification_uri} and enter code ${start.user_code}. Waiting for approval…`;
             openExternal(start.verification_uri);
             pollController = new AbortController();
@@ -161,11 +169,11 @@
             const poll = async () => {
               if (Date.now() > deadline) { status.textContent = "Device code expired. Start again."; return; }
               try {
-                const result = await client.githubDevicePoll(clientId.value, start.device_code, pollController.signal);
+                const result = await client.githubDevicePoll(capturedClientId, start.device_code, pollController.signal);
                 if (result.access_token) {
-                  store.set("github", { token: result.access_token, refreshToken: result.refresh_token || "", method: "oauth",
-                    clientId: clientId.value.trim(), scopes: String(result.scope || scopes.join(" ")).split(/[ ,]+/).filter(Boolean),
-                    policy, persistence: persistence.value, expectedAccount: expected.value.trim() || C.DEFAULT_GITHUB_ACCOUNT,
+                  store.set("github", { token: result.access_token, refreshToken: "", method: "oauth",
+                    clientId: capturedClientId, scopes: String(result.scope || scopes.join(" ")).split(/[ ,]+/).filter(Boolean),
+                    policy, persistence: capturedPersistence, expectedAccount: capturedExpected,
                     status: "setup-required", connectedAt: Date.now(), error: "" });
                   await client.verify("github");
                   logActivity("connection", "GitHub connected with OAuth device flow.");
@@ -185,36 +193,67 @@
       const box = el("div", "connection-subbox");
       const clientId = input(store.get("cloudflare").clientId || "", "text", "Cloudflare OAuth client ID");
       const redirect = input("", "url", "https://your-app.example/oauth/callback");
-      const code = input("", "password", "Authorization code");
-      const status = el("p", "muted small", "OAuth needs your own Cloudflare client and registered redirect URI. If it requires a client secret, use a scoped API token instead; never enter a client secret here.");
-      let verifier = "", stateValue = "";
+      const code = input("", "password", "Returned callback URL, or authorization code");
+      const returnedState = input("", "password", "Returned state (not needed with full callback URL)");
+      const status = el("p", "muted small", "OAuth needs your own Cloudflare client and registered redirect URI. If it requires a client secret, use a scoped API token instead; never enter a client secret here. Pending authorization expires after 10 minutes and can be used once.");
       const random = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
       const challengeFor = async (value) => {
         const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
         return btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
       };
+      const sameSecret = (a, b) => {
+        const left = String(a || ""), right = String(b || "");
+        let diff = left.length ^ right.length;
+        for (let i = 0; i < Math.max(left.length, right.length); i++) diff |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
+        return diff === 0 && left.length >= 32;
+      };
       box.append(el("h4", "", "OAuth authorization code + PKCE"), field("Client ID", clientId), field("Redirect URI", redirect),
         button("Open Cloudflare authorization", "secondary-button", async () => {
-          if (!clientId.value.trim() || !redirect.value.trim()) { toast("Enter OAuth client ID and redirect URI.", "error"); return; }
-          verifier = random(); stateValue = random();
-          sessionStorage.setItem("agentforge.cloudflare.oauth", JSON.stringify({ verifier, state: stateValue, clientId: clientId.value.trim(), redirectUri: redirect.value.trim() }));
-          const url = client.cloudflareOAuthUrl(clientId.value, redirect.value, C.cloudflareScopesForPolicy(readPolicy()), stateValue, await challengeFor(verifier));
-          status.textContent = "Authorize in Cloudflare, then paste only the returned authorization code below.";
-          openExternal(url);
-        }),
-        field("Authorization code", code),
-        button("Exchange code & verify", "secondary-button", async () => {
           try {
-            const saved = JSON.parse(sessionStorage.getItem("agentforge.cloudflare.oauth") || "{}");
-            const result = await client.cloudflareOAuthExchange(clientId.value || saved.clientId, redirect.value || saved.redirectUri, code.value, verifier || saved.verifier);
-            code.value = ""; sessionStorage.removeItem("agentforge.cloudflare.oauth");
-            store.set("cloudflare", { token: result.access_token, refreshToken: result.refresh_token || "", method: "oauth",
-              clientId: clientId.value.trim(), accountId: accountId.value.trim(), policy: readPolicy(), persistence: persistence.value,
+            if (!clientId.value.trim() || !redirect.value.trim()) { toast("Enter OAuth client ID and redirect URI.", "error"); return; }
+            const verifier = random(), stateValue = random();
+            const pending = { verifier, state: stateValue, clientId: clientId.value.trim(), redirectUri: redirect.value.trim(),
+              policy: readPolicy(), persistence: persistence.value, accountId: accountId.value.trim(), createdAt: Date.now() };
+            const url = client.cloudflareOAuthUrl(pending.clientId, pending.redirectUri, C.cloudflareScopesForPolicy(pending.policy), stateValue, await challengeFor(verifier));
+            sessionStorage.setItem("agentforge.cloudflare.oauth", JSON.stringify(pending));
+            status.textContent = "Authorize in Cloudflare, then paste the full returned callback URL below (or code + returned state).";
+            openExternal(url);
+          } catch (error) { status.textContent = C.redact(error.message); }
+        }),
+        field("Callback URL or authorization code", code),
+        field("Returned state", returnedState, "Required when pasting only the code. The full callback URL already contains it."),
+        button("Exchange code & verify", "secondary-button", async () => {
+          let saved = null;
+          try {
+            saved = JSON.parse(sessionStorage.getItem("agentforge.cloudflare.oauth") || "null");
+            sessionStorage.removeItem("agentforge.cloudflare.oauth"); // one-time, even on failure
+            if (!saved || !saved.verifier || !saved.state || !saved.clientId || !saved.redirectUri) throw new Error("No pending Cloudflare authorization. Start authorization again.");
+            if (!saved.createdAt || Date.now() - saved.createdAt > 10 * 60 * 1000) throw new Error("Cloudflare authorization expired. Start authorization again.");
+            if ((clientId.value.trim() && clientId.value.trim() !== saved.clientId) || (redirect.value.trim() && redirect.value.trim() !== saved.redirectUri)) {
+              throw new Error("OAuth client ID or redirect URI changed since authorization started. Start authorization again.");
+            }
+            let authCode = code.value.trim(), stateFromCallback = returnedState.value.trim();
+            if (/^https?:\/\//i.test(authCode)) {
+              const callback = new URL(authCode);
+              authCode = callback.searchParams.get("code") || "";
+              stateFromCallback = callback.searchParams.get("state") || "";
+              if (callback.searchParams.get("error")) throw new Error("Cloudflare authorization was denied or failed.");
+            }
+            if (!authCode) throw new Error("Enter the returned authorization code or full callback URL.");
+            if (!sameSecret(stateFromCallback, saved.state)) throw new Error("OAuth state mismatch. Exchange blocked; start authorization again.");
+            const result = await client.cloudflareOAuthExchange(saved.clientId, saved.redirectUri, authCode, saved.verifier);
+            store.set("cloudflare", { token: result.access_token, refreshToken: "", method: "oauth",
+              clientId: saved.clientId, accountId: saved.accountId || "", policy: saved.policy || readPolicy(), persistence: saved.persistence || persistence.value,
               scopes: String(result.scope || "").split(/[ ,]+/).filter(Boolean), status: "setup-required", connectedAt: Date.now(), error: "" });
             await client.verify("cloudflare");
             logActivity("connection", "Cloudflare connected with OAuth.");
             toast("Cloudflare connected with OAuth.", "success"); rerender();
-          } catch (error) { code.value = ""; status.textContent = C.redact(error.message); }
+          } catch (error) { status.textContent = C.redact(error.message); }
+          finally { code.value = ""; returnedState.value = ""; }
+        }),
+        button("Cancel authorization", "secondary-button", () => {
+          sessionStorage.removeItem("agentforge.cloudflare.oauth");
+          code.value = ""; returnedState.value = ""; status.textContent = "Authorization cancelled.";
         }), status);
       return box;
     }
@@ -225,6 +264,7 @@
     toolDefinitions: () => { ensure(); return C.availableToolDefinitions(store); },
     execute: async (name, args, signal) => { ensure(); return client.execute(name, args, signal); },
     toolInfo: (name) => C.toolInfo(name),
-    status: () => { ensure(); return { github: store.get("github").status, cloudflare: store.get("cloudflare").status }; }
+    status: () => { ensure(); return { github: store.get("github").status, cloudflare: store.get("cloudflare").status }; },
+    resetAll: () => { ensure(); stopPolling(); sessionStorage.removeItem("agentforge.cloudflare.oauth"); return store.resetAll(); }
   };
 })();

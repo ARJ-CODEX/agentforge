@@ -7,9 +7,17 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { createControlService, classify, policyDecision, validateScopedPath, helperCommand } = require("../desktop/control.js");
 const read = (file) => fs.readFileSync(new URL("../" + file, import.meta.url), "utf8");
+function testTempDir(prefix) {
+  // Prefer a workspace-local temp dir: sandboxes may have a tiny/full /tmp.
+  const base = path.join(process.cwd(), ".test-tmp");
+  fs.mkdirSync(base, { recursive: true });
+  return fs.mkdtempSync(path.join(base, prefix));
+}
+
 
 function mockService(extra = {}) {
   const events = [];
+  const approval = { value: true };
   const input = [];
   const view = { webContents: {
     getURL: () => "https://example.com/", getTitle: () => "Example",
@@ -33,10 +41,11 @@ function mockService(extra = {}) {
       : [{ id: "w1", name: "Editor" }] },
     shell: { openExternal: async () => {}, openPath: async () => "" },
     focusMainWindow: () => {},
+    confirmAction: async () => approval.value,
     spawn: () => { throw new Error("spawn should be mocked per test"); },
     ...extra
   });
-  return { service, events, input, view };
+  return { service, events, input, view, approval };
 }
 
 test("policy modes: plan read-only, ask all, auto safe, full sensitive asks", () => {
@@ -46,10 +55,12 @@ test("policy modes: plan read-only, ask all, auto safe, full sensitive asks", ()
   session.mode = "ask";
   assert.equal(policyDecision(session, classify("browser", "inspect"), false).effect, "ask");
   session.mode = "auto";
-  assert.equal(policyDecision(session, classify("browser", "inspect"), false).effect, "allow");
+  assert.equal(policyDecision(session, classify("browser", "inspect"), false).effect, "ask");
   assert.equal(policyDecision(session, classify("browser", "navigate", { url: "https://example.com" }), false).effect, "ask");
   session.mode = "full";
-  assert.equal(policyDecision(session, classify("browser", "navigate", { url: "https://example.com" }), false).effect, "allow");
+  assert.equal(policyDecision(session, classify("browser", "navigate", { url: "https://example.com" }), false).effect, "ask");
+  assert.equal(policyDecision(session, classify("browser", "inspect"), false).effect, "ask");
+  assert.equal(policyDecision({ enabled: true, killed: false, mode: "corrupt" }, classify("browser", "tabs"), true).effect, "deny");
   assert.equal(policyDecision(session, classify("computer", "screenshot"), false).effect, "ask");
   assert.equal(policyDecision(session, classify("computer", "screenshot"), true).effect, "allow");
   session.enabled = false;
@@ -72,9 +83,11 @@ test("disabled session and emergency stop block actions and kill children", asyn
 });
 
 test("browser navigate inspect click type scroll screenshot with approval and redaction", async () => {
-  const { service, input } = mockService();
+  const { service, input, approval } = mockService();
   service.configure({ enabled: true, mode: "ask", roots: [] });
-  await assert.rejects(service.execute({ scope: "browser", action: "navigate", args: { url: "https://example.com" } }), /Ask mode/);
+  approval.value = false;
+  await assert.rejects(service.execute({ scope: "browser", action: "navigate", args: { url: "https://example.com" }, approved: true }), /denied by user/);
+  approval.value = true;
   const nav = await service.execute({ scope: "browser", action: "navigate", args: { url: "https://example.com" }, approved: true });
   assert.equal(nav.result.title, "Example");
   const inspected = await service.execute({ scope: "browser", action: "inspect", approved: true });
@@ -91,7 +104,7 @@ test("browser navigate inspect click type scroll screenshot with approval and re
 });
 
 test("computer screenshot windows clipboard and scoped files", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentforge-control-"));
+  const root = testTempDir("agentforge-control-");
   try {
     fs.writeFileSync(path.join(root, "note.txt"), "hello file");
     fs.writeFileSync(path.join(root, ".env"), "TOKEN=secret");
@@ -116,8 +129,8 @@ test("computer screenshot windows clipboard and scoped files", async () => {
 });
 
 test("scoped path symlink escape is blocked", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentforge-control-root-"));
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "agentforge-control-out-"));
+  const root = testTempDir("agentforge-control-root-");
+  const outside = testTempDir("agentforge-control-out-");
   try {
     fs.symlinkSync(outside, path.join(root, "link"));
     assert.throws(() => validateScopedPath(path.join(root, "link", "x.txt"), [root]), /outside/);
@@ -146,7 +159,10 @@ test("rate limit and audit cap hold under stress", async () => {
 test("UI, IPC, tools, packaging, and docs are wired", () => {
   const app = read("app.js"), core = read("core.js"), panel = read("control-panel.js"),
     main = read("desktop/main.js"), preload = read("desktop/preload.js"), html = read("index.html");
-  for (const text of ["browser_control", "computer_control", "Emergency stop", "Approve once", "Control active"]) assert.ok(panel.includes(text), text);
+  for (const text of ["browser_control", "computer_control", "Emergency stop", "Control active", "native main-process"]) assert.ok(panel.includes(text), text);
+  assert.match(main, /Approve once/);
+  assert.match(main, /confirmAction/);
+  assert.doesNotMatch(panel, /approved: Boolean|approved: true/);
   assert.match(app, /\["control", "Control"/);
   assert.match(app, /AgentForgeControl\.toolDefinitions/);
   assert.match(app, /AgentForgeControl\.executeTool/);

@@ -23,9 +23,9 @@ const MODES = ["plan", "ask", "auto", "full"];
 const BROWSER_ACTIONS = ["status", "tabs", "navigate", "back", "forward", "reload", "stop", "inspect", "screenshot", "click", "type", "key", "scroll", "close_tab", "open_external"];
 const COMPUTER_ACTIONS = ["status", "capabilities", "screenshot", "windows", "focus_agentforge", "launch_app", "mouse_move", "mouse_click", "mouse_scroll", "key", "type", "clipboard_read", "clipboard_write", "file_list", "file_read", "file_write", "file_open"];
 const READ_ONLY = new Set(["status", "tabs", "inspect", "capabilities", "windows", "file_list", "file_read"]);
-const AUTO_SAFE = new Set(["status", "tabs", "inspect", "back", "forward", "reload", "stop", "scroll", "capabilities", "windows", "file_list"]);
-const SENSITIVE = new Set(["screenshot", "click", "type", "key", "close_tab", "open_external", "launch_app", "mouse_move", "mouse_click", "mouse_scroll", "clipboard_read", "clipboard_write", "file_write", "file_open", "focus_agentforge"]);
-const SECRET_RE = /(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|private[_-]?key|authorization\s*:|bearer\s+[A-Za-z0-9._-]{12,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i;
+const AUTO_SAFE = new Set(["status", "tabs", "back", "forward", "reload", "stop", "scroll", "capabilities"]);
+const SENSITIVE = new Set(["navigate", "inspect", "screenshot", "click", "type", "key", "close_tab", "open_external", "launch_app", "mouse_move", "mouse_click", "mouse_scroll", "clipboard_read", "clipboard_write", "file_read", "file_write", "file_open", "focus_agentforge", "windows", "file_list"]);
+const SECRET_RE = /(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|\bpwd\s*[:=]|secret|private[_-]?key|authorization\s*:|cookie\s*:|bearer\s+[A-Za-z0-9._-]{8,}|basic\s+[A-Za-z0-9+/=]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:otp|one[- ]time code|verification code)\s*[:=]?\s*\d{4,8}\b|\b(?:\d[ -]?){13,19}\b)/i;
 const SECRET_PATH_RE = /(^|[\\/])(\.env(\..*)?|\.ssh|\.aws|\.gnupg|id_rsa.*|id_ed25519.*|.*\.pem|.*\.key|credentials.*|.*secret.*)([\\/]|$)/i;
 const KEY_ALLOW = new Set(["Enter", "Escape", "Tab", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Space", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"]);
 const APP_ALLOW = {
@@ -35,10 +35,15 @@ const APP_ALLOW = {
 
 function cleanText(value, max = 4000) { return String(value ?? "").slice(0, max); }
 function redact(value) {
-  return cleanText(value, 2000)
-    .replace(/(bearer\s+)[A-Za-z0-9._-]+/gi, "$1[redacted]")
-    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,})\b/g, "[redacted]")
-    .replace(/((?:api[_-]?key|token|password|secret)\s*[:=]\s*)\S+/gi, "$1[redacted]");
+  return cleanText(value, 4000)
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi, "[redacted-private-key]")
+    .replace(/https:\/\/(?:hooks\.slack\.com\/services|discord(?:app)?\.com\/api\/webhooks)\/[^\s"']+/gi, "[redacted-webhook]")
+    .replace(/\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g, "[redacted]")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]")
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g, "[redacted]")
+    .replace(/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth|authorization|code|key|password|passwd|pwd|secret|session|sig|signature|token)=)[^&#\s"']+/gi, "$1[redacted]")
+    .replace(/\b(cookie|set-cookie)(\s*:\s*)[^\r\n]+/gi, "$1$2[redacted]")
+    .replace(/(["']?[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|credential|password|passwd|pwd|private[_-]?key|secret|session|token)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&]+)/gi, "$1[redacted]");
 }
 function normalizeUrl(value) {
   try {
@@ -64,6 +69,7 @@ function classify(scope, action, args = {}) {
   };
 }
 function policyDecision(session, info, approved) {
+  if (!session || !MODES.includes(session.mode)) return { effect: "deny", reason: "Control mode is invalid; action denied (fail-closed)." };
   if (!session.enabled) return { effect: "deny", reason: "Control session is disabled. Enable it in Control first." };
   if (session.killed) return { effect: "deny", reason: "Emergency stop is active. Re-enable control to continue." };
   if (session.mode === "plan") {
@@ -79,7 +85,8 @@ function policyDecision(session, info, approved) {
       ? { effect: "allow", reason: "Safe read/navigation action auto-approved in Auto / Safe mode." }
       : { effect: "ask", reason: "Auto / Safe mode asks before changing actions." };
   }
-  return { effect: "allow", reason: "Ordinary action auto-approved in Full Access mode." };
+  if (session.mode === "full") return { effect: "allow", reason: "Ordinary action auto-approved in Full Access mode." };
+  return { effect: "deny", reason: "Control mode is invalid; action denied (fail-closed)." };
 }
 function isInsideRoots(target, roots) {
   const resolved = path.resolve(target);
@@ -156,11 +163,13 @@ function createControlService(deps = {}) {
   const emit = deps.emit || (() => {});
   const trackChild = deps.trackChild || ((child) => child);
   const spawnImpl = deps.spawn || require("node:child_process").spawn;
-  const session = { enabled: false, killed: false, mode: "ask", roots: [], startedAt: 0, active: false };
+  const session = { enabled: false, killed: false, mode: "ask", roots: [], startedAt: 0, active: false, generation: 0 };
   const auditLog = [];
   const buckets = new Map();
   const children = new Set();
   let queue = Promise.resolve();
+  let queueDepth = 0;
+  const QUEUE_CAP = 100;
   let shortcutRegistered = false;
 
   function audit(entry) {
@@ -180,29 +189,41 @@ function createControlService(deps = {}) {
   }
   function indicator() { emit({ type: "indicator", status: status() }); if (deps.onIndicator) deps.onIndicator(status()); }
   function configure(options = {}) {
-    const mode = MODES.includes(options.mode) ? options.mode : session.mode;
+    if (options.mode !== undefined && !MODES.includes(options.mode)) throw new Error("Invalid control mode.");
+    if (options.enabled !== undefined && typeof options.enabled !== "boolean") throw new Error("Invalid control enabled state.");
+    const previous = { ...session, roots: session.roots.slice() };
+    const mode = options.mode === undefined ? session.mode : options.mode;
     const roots = Array.isArray(options.roots)
       ? options.roots.map((root) => cleanText(root, 1024).trim()).filter(Boolean).slice(0, 10)
       : session.roots;
     for (const root of roots) {
       if (!path.isAbsolute(root) || SECRET_PATH_RE.test(root)) throw new Error(`Invalid control folder: ${redact(root)}`);
     }
+    session.generation++;
     session.mode = mode; session.roots = roots;
-    if (options.enabled === true) {
-      session.enabled = true; session.killed = false; session.startedAt = now();
-      registerShortcut();
-    } else if (options.enabled === false) {
-      session.enabled = false; unregisterShortcut();
+    try {
+      if (options.enabled === true) {
+        session.enabled = true; session.killed = false; session.startedAt = now();
+        if (!registerShortcut()) throw new Error("Emergency-stop shortcut could not be registered; control remains disabled.");
+      } else if (options.enabled === false) {
+        session.enabled = false; unregisterShortcut();
+      }
+      indicator();
+    } catch (error) {
+      session.enabled = false; session.killed = previous.killed; session.active = false;
+      unregisterShortcut();
+      try { indicator(); } catch { /* Keep disabled even if indicator cleanup fails. */ }
+      throw error;
     }
     audit({ scope: "control", action: "configure", effect: "allow", detail: `enabled=${session.enabled} mode=${session.mode} roots=${roots.length}` });
-    indicator();
     return status();
   }
   function registerShortcut() {
-    if (shortcutRegistered || !deps.globalShortcut) return;
+    if (shortcutRegistered || !deps.globalShortcut) return true;
     try {
-      shortcutRegistered = deps.globalShortcut.register("Control+Alt+Shift+Escape", () => emergencyStop("global shortcut"));
+      shortcutRegistered = deps.globalShortcut.register("Control+Alt+Shift+Escape", () => emergencyStop("global shortcut")) === true;
     } catch { shortcutRegistered = false; }
+    return shortcutRegistered;
   }
   function unregisterShortcut() {
     if (!shortcutRegistered || !deps.globalShortcut) return;
@@ -210,7 +231,7 @@ function createControlService(deps = {}) {
     shortcutRegistered = false;
   }
   function emergencyStop(source = "user") {
-    session.killed = true; session.enabled = false; session.active = false;
+    session.generation++; session.killed = true; session.enabled = false; session.active = false;
     for (const child of [...children]) { try { child.kill("SIGTERM"); } catch { /* Exited. */ } }
     const timer = setTimeout(() => {
       for (const child of [...children]) { try { child.kill("SIGKILL"); } catch { /* Exited. */ } }
@@ -227,6 +248,12 @@ function createControlService(deps = {}) {
     const limit = action === "screenshot" ? 6 : action === "type" ? 20 : 60;
     const stamps = (buckets.get(key) || []).filter((at) => now() - at < 60000);
     if (stamps.length >= limit) throw new Error(`Rate limit reached for ${scope} ${action}. Wait a minute.`);
+    stamps.push(now()); buckets.set(key, stamps);
+  }
+  function approvalRateLimit(scope, action) {
+    const key = `approval:${scope}:${action}`;
+    const stamps = (buckets.get(key) || []).filter((at) => now() - at < 60000);
+    if (stamps.length >= 12) throw new Error(`Approval rate limit reached for ${scope} ${action}. Wait a minute.`);
     stamps.push(now()); buckets.set(key, stamps);
   }
   function runHelper(command) {
@@ -277,7 +304,7 @@ function createControlService(deps = {}) {
         const data = await wc.executeJavaScript(`(() => ({ title: document.title, url: location.href,
           text: (document.body ? document.body.innerText : "").slice(0, 12000),
           links: [...document.links].slice(0, 80).map(a => ({ text: (a.innerText || "").slice(0, 120), href: a.href })) }))()`, true);
-        return { title: cleanText(data.title, 300), url: cleanText(data.url, 1000), text: redact(cleanText(data.text, 12000)), links: data.links || [] };
+        return { title: redact(cleanText(data.title, 300)), url: redact(cleanText(data.url, 1000)), text: redact(cleanText(data.text, 12000)), links: (data.links || []).slice(0, 80).map((link) => ({ text: redact(cleanText(link.text, 120)), href: redact(cleanText(link.href, 1000)) })) };
       }
       case "screenshot": {
         const image = await wc.capturePage();
@@ -426,22 +453,58 @@ function createControlService(deps = {}) {
     }
   }
   async function execute(request = {}) {
-    const scope = request.scope === "computer" ? "computer" : "browser";
+    if (!["browser", "computer"].includes(request.scope)) throw new Error("Control scope is invalid.");
+    const scope = request.scope;
     const action = cleanText(request.action, 80);
     const allowed = scope === "browser" ? BROWSER_ACTIONS : COMPUTER_ACTIONS;
     if (!allowed.includes(action)) throw new Error("Control action is not in the allowlist.");
     const args = request.args && typeof request.args === "object" && !Array.isArray(request.args) ? request.args : {};
     const info = classify(scope, action, args);
-    const decision = policyDecision(session, info, request.approved === true);
+    const generation = session.generation;
+    // Renderer-supplied approval flags are never trusted. Sensitive/Ask
+    // actions require the main-process native confirmation callback.
+    let decision = policyDecision(session, info, false);
     audit({ scope, action, effect: decision.effect, sensitive: info.sensitive, resource: info.resource, detail: decision.reason });
+    if (decision.effect === "ask") {
+      approvalRateLimit(scope, action);
+      if (typeof deps.confirmAction !== "function") {
+        const error = new Error("Native control approval is unavailable; action denied (fail-closed).");
+        error.code = "CONTROL_APPROVAL_REQUIRED"; error.decision = decision; error.info = info;
+        throw error;
+      }
+      let confirmed = false;
+      try { confirmed = await deps.confirmAction({ scope, action, args, info, reason: decision.reason }) === true; }
+      catch { confirmed = false; }
+      if (!confirmed || generation !== session.generation) {
+        const error = new Error(generation !== session.generation
+          ? "Control session changed during approval; action denied."
+          : "Control action denied by user.");
+        error.code = "CONTROL_DENIED";
+        throw error;
+      }
+      decision = policyDecision(session, info, true);
+      audit({ scope, action, effect: "approved", sensitive: info.sensitive, resource: info.resource, detail: "Approved once in native main-process dialog." });
+    }
     if (decision.effect !== "allow") {
       const error = new Error(decision.reason);
-      error.code = decision.effect === "ask" ? "CONTROL_APPROVAL_REQUIRED" : "CONTROL_DENIED";
+      error.code = "CONTROL_DENIED";
       error.decision = decision; error.info = info;
       throw error;
     }
     rateLimit(scope, action);
+    const approved = decision.reason === "Approved for this action.";
     const run = async () => {
+      if (generation !== session.generation) {
+        const error = new Error("Control session changed while the action was queued; action denied.");
+        error.code = "CONTROL_DENIED";
+        throw error;
+      }
+      const recheck = policyDecision(session, info, approved);
+      if (recheck.effect !== "allow") {
+        const error = new Error(recheck.reason);
+        error.code = "CONTROL_DENIED";
+        throw error;
+      }
       session.active = true; indicator();
       try {
         const result = scope === "browser" ? await browserAction(action, args) : await computerAction(action, args);
@@ -452,8 +515,14 @@ function createControlService(deps = {}) {
         throw error;
       } finally { session.active = false; indicator(); }
     };
+    if (queueDepth >= QUEUE_CAP) {
+      const error = new Error("Control action queue is full; action denied.");
+      error.code = "CONTROL_DENIED";
+      throw error;
+    }
+    queueDepth++;
     const pending = queue.then(run, run);
-    queue = pending.catch(() => {});
+    queue = pending.catch(() => {}).finally(() => { queueDepth--; });
     return pending;
   }
   function dispose() {

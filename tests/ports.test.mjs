@@ -13,6 +13,13 @@ const {
   parseCommand, isLoopbackHost, exposureFor, redactLog
 } = require("../desktop/ports.js");
 const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+function testTempDir(prefix) {
+  // Prefer a workspace-local temp dir: sandboxes may have a tiny/full /tmp.
+  const base = path.join(process.cwd(), ".test-tmp");
+  fs.mkdirSync(base, { recursive: true });
+  return fs.mkdtempSync(path.join(base, prefix));
+}
+
 
 function listen(server) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
@@ -95,11 +102,17 @@ test("LAN/public gateway requires approval, token, expiry, rate limit, audit and
     res.end("gateway-ok");
   });
   const targetPort = await listen(upstream);
-  const manager = new PortManager();
+  const approvals = [];
+  const manager = new PortManager({ confirmAction: async (request) => { approvals.push(request); return true; } });
   try {
-    await assert.rejects(() => manager.startForward({ targetPort, scope: "lan", expiresMinutes: 5 }), /Explicit approval/);
-    await assert.rejects(() => manager.startForward({ targetPort, scope: "public", approved: true, expiresMinutes: 61 }), /1–60/);
-    const gateway = await manager.startForward({ targetPort, scope: "lan", approved: true, expiresMinutes: 5 });
+    const rendererOnly = new PortManager();
+    await assert.rejects(() => rendererOnly.startForward({ targetPort, scope: "lan", approved: true, expiresMinutes: 5 }), /Native main-process approval is unavailable/);
+    const denied = new PortManager({ confirmAction: async () => false });
+    await assert.rejects(() => denied.startForward({ targetPort, scope: "lan", approved: true, expiresMinutes: 5 }), /denied in native approval/);
+    await assert.rejects(() => manager.startForward({ targetPort, scope: "public", expiresMinutes: 61 }), /1–60/);
+    const gateway = await manager.startForward({ targetPort, scope: "lan", expiresMinutes: 5 });
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0].action, "start-authenticated-gateway");
     assert.equal(gateway.listenHost, "0.0.0.0");
     assert.equal(gateway.authRequired, true);
     assert.ok(gateway.token.length >= 32);
@@ -126,9 +139,9 @@ test("LAN/public gateway requires approval, token, expiry, rate limit, audit and
 test("gateway expiry automatically revokes exposure", async () => {
   const upstream = http.createServer((_req, res) => res.end("ok"));
   const targetPort = await listen(upstream);
-  const manager = new PortManager();
+  const manager = new PortManager({ confirmAction: async () => true });
   try {
-    const gateway = await manager.startForward({ targetPort, scope: "lan", approved: true, expiresMinutes: 1 });
+    const gateway = await manager.startForward({ targetPort, scope: "lan", expiresMinutes: 1 });
     const record = manager.forwards.get(gateway.id);
     clearTimeout(record.expiryTimer);
     record.expiresAt = Date.now() - 1;
@@ -142,7 +155,7 @@ test("gateway expiry automatically revokes exposure", async () => {
 });
 
 test("dev server requires approval, binds localhost env, logs, stops without zombie", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentforge-ports-"));
+  const dir = testTempDir("agentforge-ports-");
   fs.writeFileSync(path.join(dir, "server.cjs"), `
     const http = require("node:http");
     const port = Number(process.env.PORT);
@@ -151,10 +164,10 @@ test("dev server requires approval, binds localhost env, logs, stops without zom
   const probe = net.createServer();
   const port = await listen(probe);
   await close(probe);
-  const manager = new PortManager();
+  const manager = new PortManager({ confirmAction: async () => true });
   try {
-    await assert.rejects(() => manager.startDevServer({ command: "node server.cjs", cwd: dir, port }), /Explicit approval/);
-    const server = await manager.startDevServer({ name: "Fixture", command: "node server.cjs", cwd: dir, port, approved: true });
+    await assert.rejects(() => new PortManager().startDevServer({ command: "node server.cjs", cwd: dir, port, approved: true }), /Native main-process approval is unavailable/);
+    const server = await manager.startDevServer({ name: "Fixture", command: "node server.cjs", cwd: dir, port });
     let body = "";
     for (let i = 0; i < 40 && !body; i++) {
       try { body = (await request(port)).body; } catch { await sleep(50); }
@@ -181,13 +194,15 @@ test("SSH tunnel policy is approval, expiry and remote-localhost only", async ()
     kill() { this.exitCode = 0; this.killed = true; return true; }
   };
   const manager = new PortManager({
-    platform: "linux",
+    platform: "linux", confirmAction: async () => true,
     spawn: (file, args) => { calls.push([file, args]); return fakeChild; }
   });
-  await assert.rejects(() => manager.startSshTunnel({ host: "example.com", remotePort: 9000, targetPort: 3000, expiresMinutes: 5 }), /Explicit approval/);
+  await assert.rejects(() => new PortManager({ platform: "linux", spawn: () => fakeChild })
+    .startSshTunnel({ host: "example.com", remotePort: 9000, targetPort: 3000, expiresMinutes: 5, approved: true }),
+    /Native main-process approval is unavailable/);
   const tunnel = await manager.startSshTunnel({
     host: "example.com", user: "dev", remotePort: 9000, targetPort: 3000,
-    expiresMinutes: 5, approved: true
+    expiresMinutes: 5
   });
   assert.equal(tunnel.scope, "ssh");
   assert.ok(calls[0][1].includes("127.0.0.1:9000:127.0.0.1:3000"));
@@ -221,18 +236,16 @@ test("UI and packaging visibly integrate Ports with secure defaults", () => {
   const preload = read("desktop/preload.js"), main = read("desktop/main.js");
   const sw = read("sw.js"), stage = read("mobile/scripts/stage-web.mjs");
   const pkg = JSON.parse(read("desktop/package.json"));
-  assert.match(app, /\["ports", "Ports"/);
-  assert.match(app, /ports: renderPorts/);
-  assert.match(index, /ports-panel\.css/);
-  assert.match(index, /ports-panel\.js/);
-  assert.match(panel, /Localhost only \(safe default\)/);
-  assert.match(panel, /Kill switch/);
-  assert.match(panel, /Desktop required for system ports/);
-  assert.match(preload, /agentforge-ports-start-forward/);
-  assert.match(main, /registerPortsIpc/);
-  assert.match(main, /portManager\.killSwitch/);
-  assert.match(sw, /ports-panel\.js/);
-  assert.match(stage, /ports-panel\.js/);
+  for (const text of ['["ports", "Ports"', "ports: renderPorts"]) assert.ok(app.includes(text), text);
+  for (const text of ["ports-panel.css", "ports-panel.js"]) assert.ok(index.includes(text), text);
+  for (const text of ["Localhost only (safe default)", "Kill switch", "Desktop required for system ports", "native main-process approval"]) {
+    assert.ok(panel.includes(text), text);
+  }
+  assert.equal(panel.includes("approved:"), false, "renderer must not send an approval flag");
+  assert.ok(preload.includes("agentforge-ports-start-forward"));
+  assert.ok(main.includes("confirmAction: nativeConfirmAction"));
+  assert.ok(sw.includes("ports-panel.js"));
+  assert.ok(stage.includes("ports-panel.js"));
   assert.ok(pkg.build.files.includes("ports.js"));
   assert.ok(pkg.build.extraResources.some((item) => item.to === "ports-panel.js"));
 });

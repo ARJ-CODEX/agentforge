@@ -10,7 +10,7 @@ AgentForge Desktop on Windows and Linux includes a visible **System → Ports** 
 - Runs localhost-only TCP/HTTP health checks.
 - Starts and stops allowlisted dev-server commands in a chosen project folder, with bounded redacted logs.
 - Creates localhost-only TCP forwards.
-- Creates authenticated LAN/public HTTP gateways with explicit approval, random token, 1–60 minute expiry, rate limits, audit, and revoke.
+- Creates authenticated LAN/public HTTP gateways with native main-process approval, random token, 1–60 minute expiry, rate limits, audit, and revoke.
 - Creates SSH remote forwards whose remote side binds to `127.0.0.1` only, with approval and expiry.
 - Provides a kill switch for every managed server, forward, tunnel, socket, and timer.
 
@@ -18,7 +18,7 @@ AgentForge Desktop on Windows and Linux includes a visible **System → Ports** 
 
 - **Localhost is the default.** Discovery, health checks, dev-server `HOST`, local forwards, and SSH remote binds stay on loopback.
 - **No unauthenticated LAN/public exposure.** Raw TCP forwarding is refused outside localhost.
-- LAN/public mode is an HTTP gateway bound to all interfaces. It requires explicit approval and an expiry of at most 60 minutes.
+- LAN/public mode is an HTTP gateway bound to all interfaces. It requires native main-process approval and an expiry of at most 60 minutes.
 - The gateway token is generated randomly, shown once, stored only as a SHA-256 hash in memory, and never written to audit logs or exports.
 - Clients authenticate with `Authorization: Bearer TOKEN`, `X-AgentForge-Token`, or a one-time `?agentforge_token=TOKEN` link that sets an HttpOnly cookie and redirects without the token in the URL.
 - Authentication failures and total requests are rate-limited per client address. Connections, request time, logs, and audit entries are capped.

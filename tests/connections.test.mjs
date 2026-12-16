@@ -106,14 +106,14 @@ test("OAuth helpers use device flow and PKCE without client secret",async()=>{
   const start=await client.githubDeviceStart("client-id",["read:user"]); assert.equal(start.user_code,"ABCD");
   const poll=await client.githubDevicePoll("client-id","d"); assert.equal(poll.access_token,"token");
   assert.ok(seen.every(([,body])=>!body.includes("client_secret")));
-  const url=client.cloudflareOAuthUrl("cid","https://example.com/cb",["zone.read"],"state","challenge");
+  const url=client.cloudflareOAuthUrl("cid","https://example.com/cb",["zone.read"],"s".repeat(64),"c".repeat(43));
   assert.match(url,/code_challenge_method=S256/); assert.doesNotMatch(url,/secret/);
 });
 test("UI/app integration: dedicated section, approval, exports exclude credentials",()=>{
   const app=read("app.js"),html=read("index.html"),ui=read("connections-ui.js"),core=read("core.js"),sw=read("sw.js");
   assert.match(app,/connections: renderConnections/);
   assert.match(app,/"connections", "Connections"/);
-  assert.match(app,/connectionTool\.access !== "read"[\s\S]*always require approval/);
+  assert.match(read("permission-runtime.js"),/connectionTool\.access !== "read"[\s\S]*always require approval/);
   assert.match(app,/AgentForgeConnectionsUI\.execute/);
   assert.match(html,/connections\.js/); assert.match(html,/connections-ui\.js/); assert.match(sw,/connections-ui\.js/);
   assert.match(ui,/ARJ-CODEX|DEFAULT_GITHUB_ACCOUNT/);

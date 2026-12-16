@@ -650,3 +650,96 @@ html[data-theme="light"] .brand .brand-agent{background-image:linear-gradient(18
   .brand img{width:44px;height:44px}
   .brand .brand-wordmark{font-size:1.22rem}
 }
+
+/* Final motion polish by A.R.J: every control, chat row, message, box, menu,
+   panel and status state moves with compositor-friendly transform/opacity.
+   No layout properties are animated, so motion cannot create overflow. */
+:root{--ease-spring:cubic-bezier(.2,1.25,.32,1);--dur-press:.11s}
+button,.sidebar-tab,.sidebar-folder-head,.sidebar-chat,.sidebar-task,.nav-button,
+.list-item,.code-panel-tab,.code-folder,.code-file,.code-tab,.composer-swatch,
+summary,a.pill,.support-link{
+  transition:transform var(--dur-fast) var(--ease-out),opacity var(--dur-fast) ease,
+    background-color var(--dur-fast) ease,border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
+  -webkit-tap-highlight-color:transparent;
+}
+button:not(:disabled):active,.sidebar-tab:active,.sidebar-folder-head:active,
+.sidebar-chat:active,.sidebar-task:active,.list-item:active,summary:active{
+  transform:translate3d(0,1px,0) scale(.975);transition-duration:var(--dur-press);
+}
+button:focus-visible,.sidebar-chat:focus-visible,.sidebar-task:focus-visible,
+.list-item:focus-visible,summary:focus-visible{transform:translate3d(0,-1px,0)}
+button:disabled{transition:opacity var(--dur) ease}
+@media(hover:hover) and (pointer:fine){
+  button:not(:disabled):hover{transform:translate3d(0,-1px,0)}
+  .nav-button:hover,.sidebar-chat:hover,.sidebar-task:hover,.list-item:hover,
+  .code-folder:hover,.code-file:hover{transform:translate3d(3px,0,0)}
+  .icon-button:not(:disabled):hover,.composer-swatch:hover{transform:translate3d(0,-2px,0) scale(1.04)}
+  .card:hover,.conversation-item:hover,.folder-item:hover,.attachment-card:hover,
+  .companion-row:hover,.rule-row:hover,.skill-card:hover,details:hover{
+    transform:translate3d(0,-3px,0);border-color:rgba(212,175,55,.52);
+    box-shadow:0 22px 54px rgba(0,0,0,.5),0 0 0 1px rgba(212,175,55,.08);
+  }
+  .message:hover{transform:translate3d(0,-1px,0)}
+  .pill:hover{transform:translate3d(0,-1px,0) scale(1.02)}
+}
+.card,.conversation-item,.folder-item,.attachment-card,.companion-row,.rule-row,
+.context-usage,.empty,.code,.skill-card,details,.message,.composer{
+  transition:transform var(--dur) var(--ease-out),opacity var(--dur) ease,
+    border-color var(--dur) ease,
+    background-color var(--dur) ease;
+}
+.grid>.card,.messages>.empty,.conversation-list>.list-item{
+  animation:motion-box-in .38s var(--ease-spring) both;
+}
+.grid>.card:nth-child(2),.conversation-list>.list-item:nth-child(2){animation-delay:.035s}
+.grid>.card:nth-child(3),.conversation-list>.list-item:nth-child(3){animation-delay:.07s}
+.grid>.card:nth-child(4),.conversation-list>.list-item:nth-child(4){animation-delay:.105s}
+.grid>.card:nth-child(n+5),.conversation-list>.list-item:nth-child(n+5){animation-delay:.13s}
+@keyframes motion-box-in{from{opacity:0;transform:translate3d(0,14px,0) scale(.992)}to{opacity:1;transform:none}}
+.sidebar-folder,.sidebar-task,.sidebar-chat{animation:motion-row-in .3s var(--ease-out) both}
+.sidebar-chats>*:nth-child(2){animation-delay:.025s}.sidebar-chats>*:nth-child(3){animation-delay:.05s}
+.sidebar-chats>*:nth-child(4){animation-delay:.075s}.sidebar-chats>*:nth-child(n+5){animation-delay:.1s}
+@keyframes motion-row-in{from{opacity:0;transform:translate3d(-10px,0,0)}to{opacity:1;transform:none}}
+.message-enter{animation-duration:.34s;animation-timing-function:var(--ease-spring)}
+.message.user.message-enter{animation-name:motion-message-user}
+.message.assistant.message-enter{animation-name:motion-message-assistant}
+@keyframes motion-message-user{from{opacity:0;transform:translate3d(22px,10px,0) scale(.985)}to{opacity:1;transform:none}}
+@keyframes motion-message-assistant{from{opacity:0;transform:translate3d(-22px,10px,0) scale(.985)}to{opacity:1;transform:none}}
+.composer:focus-within{transform:translate3d(0,-2px,0);border-color:rgba(212,175,55,.62);
+  box-shadow:0 24px 58px rgba(0,0,0,.52),0 0 0 3px rgba(212,175,55,.1)}
+input,select,textarea{transition:transform var(--dur-fast) var(--ease-out),border-color var(--dur-fast) ease,
+  background-color var(--dur) ease,color var(--dur) ease}
+input:focus,select:focus,textarea:focus{transform:translate3d(0,-1px,0)}
+.modal,.arj-guide-panel{animation-timing-function:var(--ease-spring)}
+.toast{animation-timing-function:var(--ease-spring)}
+.toast.success{animation-name:motion-toast-success}.toast.error{animation-name:motion-toast-error}
+@keyframes motion-toast-success{0%{opacity:0;transform:translate3d(28px,8px,0) scale(.96)}65%{opacity:1;transform:translate3d(-3px,0,0) scale(1.015)}100%{opacity:1;transform:none}}
+@keyframes motion-toast-error{0%{opacity:0;transform:translate3d(28px,0,0)}45%{opacity:1;transform:translate3d(-5px,0,0)}70%{transform:translate3d(3px,0,0)}100%{opacity:1;transform:none}}
+.field-error:not(:empty),.support-status.error{animation:motion-error-in .34s var(--ease-out) both}
+@keyframes motion-error-in{0%{opacity:0;transform:translate3d(-6px,0,0)}55%{opacity:1;transform:translate3d(3px,0,0)}100%{opacity:1;transform:none}}
+.support-status:not(.error){animation:motion-box-in .34s var(--ease-spring) both}
+.is-loading{transition:opacity var(--dur) ease,transform var(--dur-fast) var(--ease-out)}
+.progress span{transition:transform .5s var(--ease-spring)}
+@media(hover:none){
+  button:hover,.card:hover,.message:hover,.conversation-item:hover,.folder-item:hover,
+  .attachment-card:hover,.companion-row:hover,.rule-row:hover,.skill-card:hover,details:hover{transform:none}
+}
+@media(prefers-reduced-motion:reduce){
+  html:not([data-motion="full"]) .grid>.card,html:not([data-motion="full"]) .sidebar-folder,
+  html:not([data-motion="full"]) .sidebar-chat,html:not([data-motion="full"]) .sidebar-task,
+  html:not([data-motion="full"]) .message-enter,html:not([data-motion="full"]) .toast,
+  html:not([data-motion="full"]) .field-error,html:not([data-motion="full"]) .support-status{animation:none!important}
+  html:not([data-motion="full"]) button,html:not([data-motion="full"]) .card,
+  html:not([data-motion="full"]) .message,html:not([data-motion="full"]) .composer,
+  html:not([data-motion="full"]) input,html:not([data-motion="full"]) select,
+  html:not([data-motion="full"]) textarea{transition:none!important;transform:none!important}
+}
+html[data-motion="reduced"] .grid>.card,html[data-motion="reduced"] .sidebar-folder,
+html[data-motion="reduced"] .sidebar-chat,html[data-motion="reduced"] .sidebar-task,
+html[data-motion="reduced"] .message-enter,html[data-motion="reduced"] .toast,
+html[data-motion="reduced"] .field-error,html[data-motion="reduced"] .support-status{animation:none!important}
+html[data-motion="reduced"] button,html[data-motion="reduced"] .card,
+html[data-motion="reduced"] .message,html[data-motion="reduced"] .composer,
+html[data-motion="reduced"] input,html[data-motion="reduced"] select,
+html[data-motion="reduced"] textarea{transition:none!important;transform:none!important}

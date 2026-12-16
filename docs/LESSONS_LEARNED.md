@@ -157,3 +157,25 @@ Tests cover hostile stored/imported data, secret exclusion, URL policy, calculat
 - A token shown once and stored only as a hash, plus expiry/rate-limit/audit/revoke, is the minimum for network exposure.
 - Raw TCP cannot authenticate safely, so LAN/public mode is an authenticated HTTP gateway and SSH remote binds stay on remote localhost.
 - Managed servers and tunnels need process-tree cleanup and a visible kill switch to prevent zombie listeners.
+
+## Security review lessons (2026-12-16)
+
+- A permission rule must authorize every extracted action, not only the first/read action. Test broad rules against MCP, network, edit, shell, connection, and control tools.
+- Secret detection must include non-resource arguments and encoded/Windows path variants, not only the primary resource.
+- Status, mode, storage, OAuth, and provider-envelope errors must fail closed. Never reuse stale enabled state, clamp required IDs to a real resource, or report disconnect success before storage writes are verified.
+- Reset/delete-all must inventory every separate store (connections, OAuth pending state, browser, layout, drafts, audit, corrupt backups), not only the main workspace state.
+- Review packages must include tests and E2E evidence with an inventory/checksums so claims are verifiable.
+
+## MiniMax rereview5 lessons (2026-12-16)
+
+- A security scan window is a bypass: truncating secret scans at 50k/20k let padding hide a secret value/path past the window and reach auto-approval. Scan the full bounded input, and anything beyond the scan cap must fail closed (ask/deny), never silently pass. The same applies to entry-count, depth, and queue caps in argument walks.
+- Glob-to-regex translation is a ReDoS surface: `*a*a*a...b` against long input hangs a backtracking engine. Use an iterative DP wildcard matcher (O(tokens x value)) for permission patterns, and regression-test adversarial patterns with a time bound.
+- Every queue needs a cap and a defined overflow behavior: companion task/file/pairing queues reject with 429, approval decisions and child reports drop oldest, and the control action queue denies when full. Unbounded queues are a memory-exhaustion path even from an authenticated peer.
+
+## Companion pairing and native release lessons (2026-12-16)
+
+- A pairing code typed on the phone must survive UI re-renders: keep it in transient in-memory state (never persisted or exported), restore it into the recreated input, and clear it after pairing or disconnect. Recreating the input empty forced retyping before token collection.
+- Bridge approve/revoke/snapshot handlers must be exported functions shared by Electron IPC and tests, so the full request -> approve -> token -> status/task/approval/file -> revoke flow has automated end-to-end coverage instead of stopping at waiting-approval.
+- Staged copies drift: re-stage `mobile/www` and rebuild `desktop/dist` from current source before every release, and verify the packaged `core.js`/`app.js` hashes match the repository copies.
+- Gradle in this build environment needs an IPv4 stack for daemon communication, a local file-based Maven cache when the egress proxy breaks Java TLS, and build-tools 35 for every Android module. A full `/tmp` silently breaks artifact downloads; keep caches on the workspace volume.
+- NSIS/portable Windows targets need a Windows host or 32-bit Wine for the uninstaller edit step; without one, ship the honest Windows ZIP and state that clearly instead of claiming an installer.

@@ -12,9 +12,37 @@
 
   function redactNote(value) {
     return String(value || "").slice(0, MAX_NOTE)
-      .replace(/\b(?:sk|ghp|github_pat|xox[baprs]|AKIA)[-_A-Za-z0-9]{8,}\b/g, "[redacted]")
-      .replace(/\b(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S+/gi, "$1=[redacted]")
-      .replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
+      .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted]")
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, "[redacted]")
+      .replace(/https?:\/\/[^\s"']*(?:webhook|hooks\.)[^\s"']*/gi, "[redacted]")
+      .replace(/\b(?:sk-ant|sk-proj|sk|gh[pousr]|github_pat|xox[baprs]|AKIA|ASIA|AIza|glpat|npm_|pypi-|rk_live|sk_live|whsec_)[-_A-Za-z0-9]{8,}\b/g, "[redacted]")
+      .replace(/\b[A-Za-z0-9+/]{40,}={0,2}\b/g, "[redacted]")
+      .replace(/([?&](?:api[_-]?key|access[_-]?token|auth|authorization|code|key|password|secret|session|sig|signature|token)=)[^&#\s"']+/gi, "$1[redacted]")
+      .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|credential|password|passwd|private[_-]?key|secret|session|token)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1$2[redacted]")
+      .replace(/\b(Bearer|Basic)\s+\S+/gi, "$1 [redacted]");
+  }
+  // Strip PNG text/EXIF chunks (tEXt, iTXt, zTXt, eXIf, tIME) from a
+  // data URL so attached/exported PNGs carry no embedded metadata.
+  function stripPngMetadata(dataUrl) {
+    const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ""));
+    if (!match) return dataUrl;
+    let binary;
+    try { binary = atob(match[1]); } catch { return dataUrl; }
+    if (binary.length < 8 || binary.charCodeAt(0) !== 0x89 || binary.slice(1, 4) !== "PNG") return dataUrl;
+    const drop = new Set(["tEXt", "iTXt", "zTXt", "eXIf", "tIME"]);
+    let out = binary.slice(0, 8); let offset = 8; let sawIend = false;
+    while (offset + 12 <= binary.length) {
+      const length = (binary.charCodeAt(offset) << 24) | (binary.charCodeAt(offset + 1) << 16) |
+        (binary.charCodeAt(offset + 2) << 8) | binary.charCodeAt(offset + 3);
+      const type = binary.slice(offset + 4, offset + 8);
+      const end = offset + 12 + length;
+      if (length < 0 || end > binary.length) return dataUrl;
+      if (!drop.has(type)) out += binary.slice(offset, end);
+      offset = end;
+      if (type === "IEND") { sawIend = true; break; }
+    }
+    if (!sawIend) return dataUrl;
+    return `data:image/png;base64,${btoa(out)}`;
   }
   function safePageUrl(value) {
     try {
@@ -195,7 +223,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { TOOLS, COLORS, MAX_MARKS, redactNote, safePageUrl, normalizeMark,
+    module.exports = { TOOLS, COLORS, MAX_MARKS, redactNote, stripPngMetadata, safePageUrl, normalizeMark,
       createDocument, structuredContext, contextText, createHistory };
     return;
   }
@@ -217,6 +245,7 @@
     if (!force && state && state.history.marks.length && !state.attached &&
         !window.confirm("Close annotation without attaching it to chat?")) return;
     cancelAnimationFrame(state?.frame || 0);
+    state?.resizeObserver?.disconnect?.();
     overlay.remove(); overlay = null;
     if (state?.objectUrl) URL.revokeObjectURL(state.objectUrl);
     state?.lastFocus?.focus?.();
@@ -328,7 +357,7 @@
   }
   function exportPng(download = true) {
     const canvas = renderAnnotated(state.image, currentDocument(), 2000);
-    const dataUrl = canvas.toDataURL("image/png");
+    const dataUrl = stripPngMetadata(canvas.toDataURL("image/png"));
     if (download) {
       const link = el("a"); link.href = dataUrl; link.download = "agentforge-annotated.png";
       document.body.append(link); link.click(); link.remove();
@@ -338,7 +367,7 @@
   function attachToChat() {
     if (!state.history.marks.length) { state.status.textContent = "Add at least one mark before attaching."; return; }
     let canvas = renderAnnotated(state.image, currentDocument(), 1600);
-    let dataUrl = canvas.toDataURL("image/png");
+    let dataUrl = stripPngMetadata(canvas.toDataURL("image/png"));
     if (dataUrl.length > 1600000) {
       canvas = renderAnnotated(state.image, currentDocument(), 1200);
       dataUrl = canvas.toDataURL("image/jpeg", 0.86);
@@ -415,7 +444,7 @@
     document.body.append(overlay);
     state = { image, meta, objectUrl, lastFocus, canvas, noteInput, status,
       history: createHistory(), tool: "arrow", color: "red", draft: null,
-      selectedId: "", attached: false, frame: 0, keyboardCursor: null, keyboardStart: null };
+      selectedId: "", attached: false, frame: 0, keyboardCursor: null, keyboardStart: null, resizeObserver: null };
     const aspect = image.naturalWidth / image.naturalHeight;
     canvas.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
     stage.style.setProperty("--annotate-aspect", String(aspect));
@@ -455,7 +484,8 @@
       }
       if (event.key === "Escape") { event.preventDefault(); closeEditor(); }
     });
-    new ResizeObserver(draw).observe(stage);
+    state.resizeObserver = new ResizeObserver(draw);
+    state.resizeObserver.observe(stage);
     requestAnimationFrame(() => { overlay.classList.add("open"); draw(); canvas.focus(); });
     return true;
   }

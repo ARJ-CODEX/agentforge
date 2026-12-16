@@ -6,7 +6,7 @@
 (() => {
   const api = () => window.agentForgeDesktop && window.agentForgeDesktop.ports;
   let listeners = [], status = null, query = "", exposure = "all", message = "", messageKind = "";
-  let lastToken = "", busy = false, refreshTimer = 0;
+  let lastToken = "", tokenTimer = 0, tokenShownAt = 0, busy = false, refreshTimer = 0, eventsBound = false, searchFocus = null;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -47,6 +47,17 @@
     return { wrap, box };
   }
   function setMessage(text, kind = "info") { message = text; messageKind = kind; }
+  function hideToken() { lastToken = ""; tokenShownAt = 0; clearTimeout(tokenTimer); tokenTimer = 0; }
+  function tokenVisible() {
+    if (lastToken && Date.now() - tokenShownAt > 30000) hideToken();
+    return Boolean(lastToken);
+  }
+  if (typeof document !== "undefined" && !window.__agentForgePortsTokenGuard) {
+    window.__agentForgePortsTokenGuard = true;
+    document.addEventListener("visibilitychange", () => { if (document.hidden) hideToken(); });
+    window.addEventListener("blur", hideToken);
+    window.addEventListener("pagehide", hideToken);
+  }
   async function run(action, success) {
     if (busy) return;
     busy = true;
@@ -86,9 +97,18 @@
     search.setAttribute("aria-label", "Search listening ports");
     search.addEventListener("input", () => {
       query = search.value;
+      searchFocus = { start: search.selectionStart, end: search.selectionEnd };
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(rerender, 120);
     });
+    if (searchFocus) {
+      requestAnimationFrame(() => {
+        if (!document.body.contains(search)) return;
+        search.focus();
+        try { search.setSelectionRange(searchFocus.start, searchFocus.end); } catch { /* Search inputs may reject ranges. */ }
+        searchFocus = null;
+      });
+    }
     const filter = select([["all", "All exposure"], ["localhost", "Localhost only"], ["all-interfaces", "All interfaces"], ["network", "Network interface"]], exposure);
     filter.setAttribute("aria-label", "Filter by exposure");
     filter.addEventListener("change", () => { exposure = filter.value; rerender(); });
@@ -150,7 +170,7 @@
     head.append(copy, button("Kill switch", "danger-button", async () => {
       if (!window.confirm("Stop every AgentForge-managed dev server, forward, and tunnel now?")) return;
       await run(() => api().killSwitch(), "Kill switch complete. No managed port processes remain.");
-      lastToken = ""; await refreshStatus(); rerender();
+      hideToken(); await refreshStatus(); rerender();
     }));
     card.append(head);
     const servers = status?.servers || [], forwards = status?.forwards || [];
@@ -180,7 +200,7 @@
       if (forward.scope === "localhost" && forward.listenPort) actions.append(button("Open", "secondary-button compact", () => openLocal(forward.listenPort)));
       actions.append(button("Revoke / stop", "danger-button compact", async () => {
         await run(() => api().stopForward(forward.id), "Forward revoked and stopped.");
-        lastToken = ""; await refreshStatus(); rerender();
+        hideToken(); await refreshStatus(); rerender();
       }));
       box.append(actions);
       if (forward.logs?.length) box.append(logsBlock(forward.logs));
@@ -197,13 +217,13 @@
     const cwd = input("text", "/home/user/project or C:\\Users\\you\\project");
     const port = input("number", "3000");
     port.min = "1"; port.max = "65535";
-    const approval = checkbox("I approve starting this exact command in this folder.");
+    const approval = el("p", "muted", "A native main-process approval dialog will confirm this exact command.");
     const grid = el("div", "ports-grid");
     grid.append(field("Name", name), field("Command", command), field("Project folder", cwd), field("Port", port));
-    card.append(grid, approval.wrap, button("Start dev server", "primary-button", async () => {
+    card.append(grid, approval, button("Start dev server", "primary-button", async () => {
       const result = await run(() => api().startDevServer({
         name: name.value, command: command.value, cwd: cwd.value,
-        port: Number(port.value) || 0, approved: approval.box.checked
+        port: Number(port.value) || 0
       }), "Dev server started on localhost.");
       if (result) await refreshStatus();
       rerender();
@@ -213,36 +233,45 @@
   function renderForward(root, rerender) {
     const card = el("section", "card ports-card ports-danger-zone");
     card.append(el("h3", "", "Forward or expose a local service"),
-      el("p", "muted", "Default is localhost only. LAN/public creates an authenticated HTTP gateway: explicit approval, random token, 1–60 minute expiry, rate limits, audit, and revoke. Raw unauthenticated exposure is refused."));
+      el("p", "muted", "Default is localhost only. LAN/public creates an authenticated HTTP gateway: native approval, random token, 1–60 minute expiry, rate limits, audit, and revoke. Raw unauthenticated exposure is refused."));
     const target = input("number", "Target port, e.g. 3000");
     const listen = input("number", "Listen port (blank = automatic)");
     const scope = select([["localhost", "Localhost only (safe default)"], ["lan", "Private LAN — token required"], ["public", "Public network — token required"]], "localhost");
     const expiry = input("number", "Expiry minutes", "15");
     expiry.min = "1"; expiry.max = "60";
-    const approval = checkbox("I explicitly approve LAN/public exposure for the selected expiry.");
+    const approval = el("p", "muted", "LAN/public exposure requires approval in a native main-process dialog.");
     const grid = el("div", "ports-grid");
     grid.append(field("Target localhost port", target), field("Listen port", listen), field("Scope", scope), field("Expiry (LAN/public)", expiry));
-    card.append(grid, approval.wrap);
-    if (lastToken) {
+    card.append(grid, approval);
+    if (tokenVisible()) {
       const tokenBox = el("div", "ports-token");
-      tokenBox.append(el("strong", "", "Copy this token now — shown once"),
+      tokenBox.append(el("strong", "", "Copy this token now — shown once, auto-hides in 30 seconds"),
         el("code", "", lastToken),
         el("p", "muted", "Use Authorization: Bearer TOKEN, X-AgentForge-Token, or append ?agentforge_token=TOKEN once to set a secure cookie."));
-      tokenBox.append(button("Copy token", "secondary-button compact", async () => {
-        await navigator.clipboard.writeText(lastToken);
-        setMessage("Gateway token copied.", "success"); rerender();
-      }));
+      tokenBox.append(
+        button("Copy token", "secondary-button compact", async () => {
+          await navigator.clipboard.writeText(lastToken);
+          hideToken();
+          setMessage("Gateway token copied and hidden.", "success"); rerender();
+        }),
+        button("Hide token", "secondary-button compact", () => {
+          hideToken(); rerender();
+        }));
       card.append(tokenBox);
     }
     card.append(button("Start forward", "primary-button", async () => {
       const result = await run(() => api().startForward({
         targetPort: Number(target.value), listenPort: Number(listen.value) || 0,
-        scope: scope.value, expiresMinutes: Number(expiry.value),
-        approved: approval.box.checked
+        scope: scope.value, expiresMinutes: Number(expiry.value)
       }), (value) => value.scope === "localhost"
         ? `Localhost forward ready on port ${value.listenPort}.`
         : `Authenticated ${value.scope} gateway ready on port ${value.listenPort}. Copy the token now.`);
-      if (result?.token) lastToken = result.token;
+      if (result?.token) {
+        lastToken = result.token;
+        tokenShownAt = Date.now();
+        clearTimeout(tokenTimer);
+        tokenTimer = setTimeout(() => { hideToken(); if (document.body.contains(root)) rerender(); }, 30000);
+      }
       if (result) await refreshStatus();
       rerender();
     }));
@@ -258,15 +287,15 @@
     const target = input("number", "Local target port");
     const identity = input("text", "Identity file path (optional)");
     const expiry = input("number", "Expiry minutes", "30");
-    const approval = checkbox("I explicitly approve this SSH tunnel until expiry.");
+    const approval = el("p", "muted", "A native main-process approval dialog will confirm this SSH tunnel.");
     const grid = el("div", "ports-grid");
     grid.append(field("SSH host", host), field("SSH user", user), field("Remote localhost port", remote),
       field("Local target port", target), field("Identity file", identity), field("Expiry minutes", expiry));
-    card.append(grid, approval.wrap, button("Start SSH tunnel", "primary-button", async () => {
+    card.append(grid, approval, button("Start SSH tunnel", "primary-button", async () => {
       const result = await run(() => api().startSshTunnel({
         host: host.value, user: user.value, remotePort: Number(remote.value),
         targetPort: Number(target.value), identityFile: identity.value,
-        expiresMinutes: Number(expiry.value), approved: approval.box.checked
+        expiresMinutes: Number(expiry.value)
       }), "SSH tunnel starting. Check managed status and logs.");
       if (result) await refreshStatus();
       rerender();
@@ -308,10 +337,16 @@
     const hero = el("section", "card ports-hero");
     hero.append(el("h2", "", "System Ports"),
       el("p", "", "Find local services, open them in the side browser, run dev servers, and forward safely."),
-      el("p", "ports-security", "Security default: localhost only. LAN/public needs explicit approval, token, expiry, rate limit, audit, and revoke."));
+      el("p", "ports-security", "Security default: localhost only. LAN/public needs native approval, token, expiry, rate limit, audit, and revoke."));
     root.append(hero);
     if (message) root.append(el("p", `ports-message ${messageKind}`, message));
     if (!api()) { renderFallback(root, rerender); return; }
+    if (!eventsBound && api().onEvent) {
+      eventsBound = true;
+      api().onEvent(() => {
+        refreshStatus().then(() => { if (document.body.contains(root)) rerender(); }).catch(() => {});
+      });
+    }
     renderListeners(root, rerender);
     renderManaged(root, rerender);
     renderDevServer(root, rerender);

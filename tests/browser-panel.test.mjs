@@ -23,7 +23,8 @@ test("side panel has tabs, navigation, bookmarks, approval, cleanup", () => {
     assert.ok(js.includes(text), text);
   }
   assert.match(js, /closest\("a\[href\], \[data-browser-url\]"\)/);
-  assert.match(js, /sandbox", "allow-scripts allow-forms allow-popups/);
+  assert.match(js, /sandbox", "allow-scripts allow-forms"/);
+  assert.doesNotMatch(js, /allow-popups-to-escape-sandbox/);
   assert.match(js, /clearTimeout\(loadTimer\); cancelAnimationFrame\(boundsTimer\)/);
   assert.match(js, /api\.closeTab\(tab\.id\)/);
   assert.match(css, /width:min\(var\(--browser-panel-width,440px\)/);

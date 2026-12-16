@@ -1,27 +1,28 @@
 # AgentForge User Guide
 
-AgentForge is a private AI agent workspace by A.R.J for Android, Windows, Linux, web, and PWA use.
+AgentForge is a private AI agent workspace by A.R.J for Windows, Linux, and Android companion use.
 
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.0 (development version on `main`)
+**Current version:** 1.1.0 (2026-12-16)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.1.0`)
 
-No GitHub Release has been published for this app yet, so there is no official installer to download from that page today. The link is kept here so the first official release is easy to find.
+AgentForge is a native downloadable app. Windows and Linux desktop is the primary full app; Android is the companion controller. There is no Web/PWA release.
 
 | Platform | Availability | Install |
 | --- | --- | --- |
-| Android | Companion-controller build configured; debug APK only, not published | When published, install the official APK and pair it with the desktop app. |
-| Windows | Primary desktop app; installer and portable builds configured, not published | When published, run the NSIS installer or portable executable from the official release. |
-| Linux | Primary desktop app; AppImage, .deb, and tar.gz builds configured and locally smoke-tested, not published | When published, use the AppImage, install the .deb with your package manager, or extract the tar.gz archive. |
+| Windows x64 | Included in this release as `AgentForge-1.1.0-windows-x64.zip`, **unsigned** | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
+| Linux x64 | Included in this release: AppImage, `.deb`, and `.tar.gz`, all **unsigned** | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
+| Android | Included in this release as `AgentForge-1.1.0-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
-- When release assets are published, verify the SHA-256 checksum if a checksum file is provided with that release. No checksum is claimed here for an unpublished or older asset.
-- Android release signing and Windows code signing require owner signing material. Until a release explicitly states otherwise, treat Android builds as debug-signed or unsigned and Windows builds as unsigned; operating-system warnings may appear.
+- Verify every downloaded asset against the SHA-256 checksums in `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
+- Signing status: the Android APK is signed with the A.R.J Android release key. Windows and Linux builds are unsigned because no trusted Windows/Linux code-signing certificate is configured; operating-system warnings may appear.
+- There is no Pro checkout in this release: no sponsor link, crypto gateway, checkout, or wallet address is configured, and no payment can be made in the app. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -60,7 +61,7 @@ No GitHub Release has been published for this app yet, so there is no official i
 - Choose **Eco**, **Balanced**, **Deep**, or **Max** in Chat, Settings, or per agent. Intensity changes token, tool-round, time, parallel-tool, and verification budgets.
 - Native reasoning/thinking fields are sent only when the selected provider/model is known to support them. Otherwise AgentForge uses budget fallback and never sends unsupported fields. Deep and Max can be slower and more expensive.
 
-## 6. Prompt library
+## 5. Prompt library
 - Save, edit, duplicate, delete, favorite, search, tag, and categorize prompts.
 - Use variables and templates for reusable prompts.
 - Drafts autosave. History, import, and export are available.
@@ -146,9 +147,9 @@ No GitHub Release has been published for this app yet, so there is no official i
 - **Update available:** when a new PWA version is ready, AgentForge asks before reloading. Code drafts are autosaved locally.
 
 ## 15. Platform notes
-- Web/PWA works offline after the first successful load.
+- The native apps work offline for local features after installation; provider, MCP, and bridge features need their configured network access.
 - Android cleartext and mixed content are enabled only so local/private-network HTTP providers (for example LAN Ollama) can connect; the app itself rejects plain HTTP to public hosts.
-- Android release signing requires the owner's stable keystore.
+- Android release builds are signed with the A.R.J Android release key; keep that key backed up, because updates must use the same key.
 - Windows builds are unsigned unless the owner supplies a code-signing certificate.
 - Linux x64 AppImage, `.deb`, and portable `.tar.gz` builds use the same secure desktop shell and desktop entry. They are not signed releases; verify official checksums before installing.
 
@@ -184,7 +185,7 @@ No GitHub Release has been published for this app yet, so there is no official i
 
 ## Browser & computer control
 
-On Windows/Linux desktop, **Control** can enable a visible, revocable session for internal-browser actions (tabs, navigate, inspect, screenshot, click, type, key, scroll) and computer actions where OS APIs allow (screenshot, window titles, AgentForge focus, allowlisted app launch, mouse/keyboard, clipboard, and file actions inside user-configured folders). Control is off by default. Plan is read-only; Ask approves every action; Auto / Safe allows safe read/navigation; Full Access still asks for sensitive actions. Emergency stop is available in the app, in the always-on-top indicator, and with Ctrl+Alt+Shift+Escape. Actions are rate-limited and recorded in a redacted local audit log. Windows secure desktops/elevated windows and Linux Wayland restrictions can block OS input; web/phone builds cannot control the computer. See `docs/CONTROL.md`.
+On Windows/Linux desktop, **Control** can enable a visible, revocable session for internal-browser actions (tabs, navigate, inspect, screenshot, click, type, key, scroll) and computer actions where OS APIs allow (screenshot, window titles, AgentForge focus, allowlisted app launch, mouse/keyboard, clipboard, and file actions inside user-configured folders). Control is off by default. Plan is read-only; Ask approves every action; Auto / Safe allows safe status and navigation-history actions; agent navigate/inspect always require approval; Full Access still asks for sensitive actions. Emergency stop is available in the app, in the always-on-top indicator, and with Ctrl+Alt+Shift+Escape. Actions are rate-limited and recorded in a redacted local audit log. Windows secure desktops/elevated windows and Linux Wayland restrictions can block OS input; web/phone builds cannot control the computer. See `docs/CONTROL.md`.
 
 ## Secure side browser
 
@@ -204,13 +205,13 @@ On Windows/Linux desktop, Annotate captures the isolated browser view. On web/An
 
 On Windows/Linux desktop, open **System → Ports** to list listening TCP ports, search/filter by exposure, open a local service in the side browser, and run localhost-only health checks. Process owners may be hidden by OS permissions; AgentForge reports that honestly and never elevates itself.
 
-You can start an allowlisted dev-server command in a chosen project folder after explicit approval. `HOST` is forced to `127.0.0.1`, logs are bounded and redacted, and Stop terminates the process tree. Local forwarding binds to `127.0.0.1` by default.
+You can start an allowlisted dev-server command in a chosen project folder after native main-process approval. `HOST` is forced to `127.0.0.1`, logs are bounded and redacted, and Stop terminates the process tree. Local forwarding binds to `127.0.0.1` by default.
 
-LAN/public exposure is never unauthenticated and raw TCP exposure is refused. It requires explicit approval, a random token shown once, 1–60 minute expiry, per-client rate limits, audit, and revoke/stop. SSH tunnels require approval and expiry and bind the remote side to `127.0.0.1` only. The Ports kill switch and app quit stop every managed server, forward, tunnel, socket, and timer. Web/Android cannot list processes or control ports; they only open a manually entered localhost service. See `docs/PORTS.md`.
+LAN/public exposure is never unauthenticated and raw TCP exposure is refused. It requires native main-process approval, a random token shown once, 1–60 minute expiry, per-client rate limits, audit, and revoke/stop. SSH tunnels require native main-process approval and expiry and bind the remote side to `127.0.0.1` only. The Ports kill switch and app quit stop every managed server, forward, tunnel, socket, and timer. Web/Android cannot list processes or control ports; they only open a manually entered localhost service. See `docs/PORTS.md`.
 
 ## Run engine: permissions, branching, compaction, and child agents
 
-- **Ordered permission rules:** Plan, Ask, Auto / Safe, and Full Access remain presets. Settings → Permissions & workspace adds ordered allow / ask / deny rules by action and resource pattern; the last matching rule wins. Deny rules and secret-looking resources beat Full Access. A secret is opened only by an exact-path explicit allow, never by a broad pattern. Paths outside configured workspace roots require an external-directory decision. Approval dialogs show action, resource, reason, risk, permission mode, and idempotency key, with Reject, Once, and Always this session. Session approvals are never saved to disk.
+- **Ordered permission rules:** Plan, Ask, Auto / Safe, and Full Access remain presets. Settings → Permissions & workspace adds ordered allow / ask / deny rules by action and resource pattern; the last matching rule wins. Deny rules and secret-looking resources beat Full Access. A secret is opened only by an exact-path explicit allow, never by a broad pattern. Paths outside configured workspace roots require an external-directory decision. Approval dialogs show action, resource, reason, risk, permission mode, and idempotency key, with Reject and Once; Always this session is offered only for non-secret actions. A broad read rule or saved session approval cannot authorize a multi-action, MCP, network, edit, shell, connection, or control tool unless it covers every extracted action, and secret-like arguments always require one-time approval. Session approvals are never saved to disk.
 - **Loop guard and tool output:** Repeated identical tool calls pause the run and ask whether to continue or stop. Tool output sent to the model is head/tail truncated with a visible marker; the full redacted output is bounded and viewable in Activity → Tool outputs.
 - **Branch and staged revert:** Use Branch from here on a message or Branch chat to fork without changing the original. Undo from here stages a revert, restores the prompt to the composer, lists affected Code Studio paths, and lets Redo cancel it; sending a new message commits the revert.
 - **Context compaction:** When the context plan reaches its threshold, AgentForge can compact older history into a labeled summary checkpoint, preserve the recent tail, prune bulky old tool outputs, and keep the original as a before-compaction branch with Undo compaction. A provider context-overflow rejection earns one compact-and-retry attempt. Summaries are lossy and are labeled as summaries, not original text.
@@ -230,7 +231,7 @@ Contributor credit is recognition only. It does not transfer ownership, copyrigh
 
 Open **System → Connections**. AgentForge has its own secure connection flow and never extracts or reuses a credential from another app. For GitHub, the expected account defaults to **ARJ-CODEX**; use a fine-grained token limited to selected repositories or your own GitHub App/OAuth client ID with device flow. **Test public access** safely checks a public repository without any credential and does not prove private access. For Cloudflare, use a scoped API token (never the Global API Key) or your own OAuth client with authorization code + PKCE.
 
-Enter tokens only in the password field, never in chat. Session-only storage is the default; persistent storage keeps the credential in this browser/app profile until Disconnect. Credentials are kept in a separate local store and excluded from workspace backups, chat exports, and audit logs. Disconnect removes the local credential; revoke it at the provider to invalidate it everywhere.
+Enter tokens only in the password field, never in chat. Session-only storage is the default; persistent storage keeps the credential in this browser/app profile until Disconnect. Credentials are kept in a separate local store and excluded from workspace backups, chat exports, and audit logs. Disconnect removes the local credential; revoke it at the provider to invalidate it everywhere. Connection tools run only after successful verification. Cloudflare OAuth requires the returned state (paste the full callback URL or code + state), expires after 10 minutes, and is one-time. Delete all local data also clears connection credentials/audit, pending OAuth, browser history/bookmarks/audit, layout, drafts, and corrupt-state backups.
 
 Read access is enabled by default. Write, deploy, and destructive access must be enabled in the connection policy and still require approval for every agent tool call, including in Full Access mode. GitHub tools cover account, repositories, issues, pull requests/reviews, Actions runs/workflows/dispatch/rerun/cancel, and releases. Cloudflare tools cover token/account verification, zones, DNS, Pages projects/deployments/logs/retry/rollback/delete, Workers scripts/deployments/deploy/delete, and Workers tail sessions. Rate-limit, permission, account-mismatch, and provider errors are shown honestly; responses are size-capped and secrets are redacted.
 

@@ -21,3 +21,12 @@
 .connection-audit-row{overflow-wrap:anywhere}
 @media(max-width:640px){.connection-head{align-items:flex-start;flex-wrap:wrap}.connection-head>div{flex:1 1 calc(100% - 66px)}.connection-status{margin-left:66px}.connection-actions button{flex:1 1 100%}}
 @media(prefers-reduced-motion:reduce){.connection-card *{transition:none!important;animation:none!important}}
+
+/* Motion polish: connection cards, policy and status. */
+.connection-card,.connection-subbox,.connection-policy,.connection-status{transition:transform .24s cubic-bezier(.22,1,.36,1),opacity .18s ease,border-color .18s ease}
+.connection-card{animation:motion-box-in .36s cubic-bezier(.2,1.25,.32,1) both}
+.connection-error{animation:motion-error-in .34s cubic-bezier(.22,1,.36,1) both}
+@media(hover:hover) and (pointer:fine){.connection-card:hover{transform:translate3d(0,-3px,0)}}
+@media(prefers-reduced-motion:reduce){.connection-card,.connection-error{animation:none}.connection-card,.connection-subbox{transition:none}}
+html[data-motion="reduced"] .connection-card,html[data-motion="reduced"] .connection-error{animation:none}
+html[data-motion="reduced"] .connection-card,html[data-motion="reduced"] .connection-subbox{transition:none}

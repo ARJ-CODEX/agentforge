@@ -18,7 +18,7 @@
 .control-indicator{position:fixed;right:16px;bottom:16px;z-index:1200;display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:999px;background:#160b0d;color:#ffd9a8;border:1px solid #d7263d;box-shadow:0 12px 36px rgba(0,0,0,.5);animation:control-in .25s ease both;max-width:calc(100vw - 32px)}
 .control-indicator[hidden]{display:none}
 .control-indicator.is-active{border-color:#ffb703}
-.control-stop{min-height:44px;border:0;border-radius:999px;padding:0 16px;background:#c1121f;color:#fff;font:inherit;font-weight:750;cursor:pointer;transition:transform .16s ease,filter .16s ease}
+.control-stop{min-height:44px;border:0;border-radius:999px;padding:0 16px;background:#c1121f;color:#fff;font:inherit;font-weight:750;cursor:pointer;transition:transform .16s ease}
 .control-stop:hover{filter:brightness(1.12)}
 .control-stop:active{transform:scale(.97)}
 .control-approval-backdrop{position:fixed;inset:0;z-index:1300;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.62);animation:control-in .2s ease both}
@@ -26,3 +26,12 @@
 .control-approval h2{margin:0}
 @media(max-width:640px){.control-card{padding:14px}.control-indicator{left:12px;right:12px;bottom:12px;justify-content:space-between}.control-row button{flex:1 1 140px}}
 @media(prefers-reduced-motion:reduce){.control-section,.control-indicator,.control-approval-backdrop{animation:none}.control-stop{transition:none}}
+
+/* Motion polish: control cards, audit rows and approval. */
+.control-card,.control-audit-row,.control-approval,.control-status{transition:transform .24s cubic-bezier(.22,1,.36,1),opacity .18s ease,border-color .18s ease}
+.control-card{animation:motion-box-in .36s cubic-bezier(.2,1.25,.32,1) both}
+.control-approval{animation:modal-in .3s cubic-bezier(.2,1.25,.32,1) both}
+@media(hover:hover) and (pointer:fine){.control-card:hover{transform:translate3d(0,-3px,0)}}
+@media(prefers-reduced-motion:reduce){.control-card,.control-approval{animation:none}.control-card{transition:none}}
+html[data-motion="reduced"] .control-card,html[data-motion="reduced"] .control-approval{animation:none}
+html[data-motion="reduced"] .control-card{transition:none}

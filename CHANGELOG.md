@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Re-review 4 fixes: rule normalization never slices away a deny/ask placed after many allows (app wrapper and core scan the full list; allows are dropped first); secret-like MCP arguments keep the secret flag through the app wrapper, get a one-time approval nonce so redacted secrets cannot collide, and the argument digest covers the full argument set; pending tool approvals are now published to the paired companion phone and a phone decision resolves them once (secret approvals stay desktop-only); starting the companion bridge in LAN mode requires native main-process approval. App permission wrapper extracted to the permission runtime with behavioral tests; golden vectors expanded with >100-rule, parent-deny, and secret-ledger cases. Service worker cache v26.
+
+- MiniMax re-review 3 fixes: bridge CORS is allowlist-only (no wildcard) and every bridge IPC channel verifies the renderer frame; SSRF URL policy blocks private/reserved/metadata hosts in public mode including mapped IPv6 and trailing-dot forms; fetch redirects are re-validated and cross-origin credentials stripped; saved session approvals are exact literals (never globs) and MCP approvals bind server plus argument digest; child agents inherit parent ask/deny rules and permission-mode cap; malformed deny rules fail closed and truncation never drops denies; delete-all cleanup steps are isolated so one failure cannot skip secret/browser/control/ports cleanup; gateway tokens are always native-generated and auto-hide after 30 seconds or on blur/hide; annotation notes use strong redaction and PNG text/EXIF metadata is stripped. Permission and fetch runtimes were extracted for behavioral contract tests; golden vectors expanded to 29 permission, 12 URL, and 4 child cases. Service worker cache v25.
+
+- MiniMax re-review fixes: saved session approvals must cover every extracted action (no MCP piggyback on a read approval); Ports dev-server, LAN/public gateway, and SSH actions require native main-process approval and ignore renderer approval flags; annotation observer cleanup, Ports search/event handling, and skill deny policy hardening; behavioral golden-vector tests.
+
+- Security hardening after supplementary review: fixed provider quota handling in shared fetch paths; closed broad `read *` multi-action bypass; secret-like arguments require one-time approval; deep export/import redaction; fail-closed permission/control status; agent navigate/inspect approval in Auto/Full; verified-connection gating; strict numeric IDs; Cloudflare OAuth state/expiry/one-time validation; disconnect/reset storage verification; delete-all now clears connection/OAuth/browser/layout/draft/corrupt-state data. Added `tests/security-regressions.test.mjs`. Follow-up audit fixes: native main-process control approval (renderer flags ignored), queued-action session-generation invalidation, visible agent tabs, sensitive popup/redirect handling, file-read/window/file-list approval, indicator/shortcut fail-closed setup, shell glob/quote and environment-dump protection, connection deny-rule precedence, malformed-deny fail-closed handling, and expanded redaction.
+
+## 1.1.0 — 2026-12-16
+
+- Final consolidation pass: reconciled navigation, side browser, layout resizing, annotation, control, connections, ports, run engine, fourteen skills, and composer colors into one verified build. Full suite 194/194 in three runs; Chromium 21/21 across desktop, mobile, and 320px large-font with zero console errors and 16.7 ms median frame. Fixed guide section numbering and sidebar collapse-button text overlap; service worker cache v21.
 
 - Made the top FORGE wordmark vivid glossy shiny red with a reflective highlight gradient and soft red glow, while "Agent" stays glossy gold; the FORGE subtitle matches, light theme uses a deeper red for contrast, and small screens shrink the wordmark so it never overflows.
 
@@ -24,7 +35,7 @@
 
 - Added chat text box colors: glossy red by default, plus gray, black, and white, selectable from quick swatches beside Send or **Settings → Text box color**, persisted locally with readable contrast and reduced-motion support.
 
-- Added a prominent Download section near the top of the README and guide with the current development version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
+- Added a prominent Download section near the top of the README and guide with version 1.1.0, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
 
 ### Protocols, token limits, folders, attachments, companion, and usage bars
 

@@ -30,3 +30,14 @@ html[data-motion="reduced"] .browser-panel,html[data-motion="reduced"] .browser-
 @media(prefers-reduced-motion:reduce){.browser-frame{transition:none}}
 .browser-header{min-width:0}.browser-header strong{white-space:nowrap}.browser-mode{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:420px){.browser-mode{display:none}.browser-header{padding-inline:10px}}
+
+/* Motion polish: tabs, library rows and approval box. */
+.browser-tab,.browser-library-row,.browser-approval,.browser-library{transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .18s ease,border-color .18s ease,background-color .18s ease}
+.browser-tab{animation:motion-row-in .28s cubic-bezier(.22,1,.36,1) both}
+.browser-library,.browser-approval{animation:motion-box-in .32s cubic-bezier(.2,1.25,.32,1) both}
+.browser-library-row:hover{transform:translate3d(3px,0,0)}
+.browser-library-row:active,.browser-tab:active{transform:scale(.98)}
+.browser-status{transition:opacity .18s ease,color .18s ease}
+@media(prefers-reduced-motion:reduce){.browser-tab,.browser-library,.browser-approval{animation:none}.browser-tab,.browser-library-row{transition:none}}
+html[data-motion="reduced"] .browser-tab,html[data-motion="reduced"] .browser-library,html[data-motion="reduced"] .browser-approval{animation:none}
+html[data-motion="reduced"] .browser-tab,html[data-motion="reduced"] .browser-library-row{transition:none}

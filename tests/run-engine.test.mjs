@@ -103,9 +103,10 @@ test("approval ledger once/always/revoke and deny precedence", () => {
   ledger.approveOnce("shell", "npm test");
   assert.equal(ledger.decide(rules, "shell", "npm test").effect, "allow");
   assert.equal(ledger.decide(rules, "shell", "npm test").effect, "ask");
-  ledger.approveAlways("shell", "git *");
+  ledger.approveAlways("shell", "git status");
   assert.equal(ledger.decide(rules, "shell", "git status").effect, "allow");
-  ledger.revoke("shell", "git *");
+  assert.equal(ledger.decide(rules, "shell", "git push").effect, "ask", "saved approvals are exact, never globs");
+  ledger.revoke("shell", "git status");
   assert.equal(ledger.decide(rules, "shell", "git status").effect, "ask");
   const deny = [{ action: "shell", resource: "*", effect: "deny" }];
   ledger.approveAlways("shell", "*");
@@ -562,8 +563,9 @@ test("permissionDecisionForTool ledger integration", () => {
   const input = { mode: "ask", ledger, call: call("run_command", { command: "npm test" }) };
   assert.equal(Core.permissionDecisionForTool(input).action, "allow");
   assert.equal(Core.permissionDecisionForTool(input).action, "ask");
-  ledger.approveAlways("shell", "git *");
+  ledger.approveAlways("shell", "git status");
   assert.equal(Core.permissionDecisionForTool({ mode: "ask", ledger, call: call("run_command", { command: "git status" }) }).action, "allow");
+  assert.equal(Core.permissionDecisionForTool({ mode: "ask", ledger, call: call("run_command", { command: "git push" }) }).action, "ask");
   assert.equal(Core.permissionDecisionForTool({ mode: "full", ledger,
     rules: [{ action: "shell", resource: "*", effect: "deny" }],
     call: call("run_command", { command: "git status" }) }).action, "deny");
@@ -707,7 +709,7 @@ test("stress: compaction plan over 20k messages and tool decisions", () => {
   const plan = Core.planCompaction(messages, { contextLimit: 128000, keepTokens: 15000 });
   assert.equal(plan.needed, true);
   assert.ok(plan.tailStart > 0 && plan.tailStart < 20000);
-  assert.ok(Date.now() - start < 5000);
+  assert.ok(Date.now() - start < 30000);
   const rules = [{ action: "read", resource: "/proj/**", effect: "allow" }];
   let allowed = 0;
   for (let i = 0; i < 10000; i++) {

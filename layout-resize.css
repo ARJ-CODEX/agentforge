@@ -4,7 +4,7 @@
 :root{--sidebar-width:280px;--browser-panel-width:440px}
 @media(min-width:901px){
   .app{grid-template-columns:var(--sidebar-width) minmax(0,1fr)}
-  .sidebar{min-width:0;overflow-x:hidden}
+  .sidebar{min-width:0;overflow-x:hidden;padding-right:32px}
   body.layout-sidebar-collapsed .app{grid-template-columns:0 minmax(0,1fr)}
   body.layout-sidebar-collapsed .sidebar{width:0;padding-inline:0;border-right:0;transform:translateX(-105%);opacity:0;visibility:hidden;pointer-events:none}
   .browser-panel{width:min(var(--browser-panel-width),calc(100vw - 48px));min-width:0}
@@ -30,8 +30,8 @@ body.layout-dragging iframe{pointer-events:none!important}
 .layout-resize-handle:hover .layout-width-tip,.layout-resize-handle:focus-visible .layout-width-tip,.layout-resize-handle.dragging .layout-width-tip{opacity:1;transform:none}
 .layout-collapse-button{position:absolute;top:50%;z-index:96;width:26px;height:52px;padding:0;border:1px solid rgba(212,175,55,.65);background:linear-gradient(160deg,#241a10,#0b0b0f);color:#f3d67b;font-size:1rem;font-weight:900;cursor:pointer;transform:translateY(-50%);transition:box-shadow .18s ease,background .18s ease,transform .18s ease}
 .layout-collapse-button:hover{box-shadow:0 0 16px rgba(212,175,55,.55),0 0 24px rgba(217,4,41,.3);background:linear-gradient(160deg,#8f1118,#160006)}
-.layout-handle-sidebar .layout-collapse-button{right:18px;border-radius:10px 0 0 10px}
-.layout-handle-browser .layout-collapse-button{left:18px;border-radius:0 10px 10px 0}
+.layout-handle-sidebar .layout-collapse-button{right:2px;border-radius:10px 0 0 10px}
+.layout-handle-browser .layout-collapse-button{left:2px;border-radius:0 10px 10px 0}
 .layout-rail-expand{position:fixed;top:50%;z-index:210;min-width:44px;min-height:64px;padding:8px 6px;border:1px solid rgba(212,175,55,.75);background:linear-gradient(160deg,#241a10,#0b0b0f);color:#f3d67b;font-size:1.1rem;font-weight:900;cursor:pointer;transform:translateY(-50%);box-shadow:0 10px 30px rgba(0,0,0,.55);transition:box-shadow .18s ease,transform .18s ease}
 .layout-rail-expand:hover{box-shadow:0 0 18px rgba(212,175,55,.65),0 0 28px rgba(217,4,41,.35)}
 #layout-sidebar-expand{left:0;border-radius:0 14px 14px 0}

@@ -268,7 +268,9 @@ test("portable SKILL.md, preferences, scopes, and resolveRunPlan intersect safel
   assert.deepEqual(Core.resolveRunPlan(state, { id: "agent-1" }, provider, "use portable-example", "deep").skillIds, ["portable-example"]);
   state = Core.setSkillPreference(state, "portable-example", "permissionPolicy", "deny");
   assert.deepEqual(Core.resolveRunPlan(state, { id: "agent-1" }, provider, "hello", "max").skillIds, []);
-  assert.deepEqual(Core.resolveRunPlan(state, { id: "agent-1" }, provider, "use portable-example", "max").skillIds, ["portable-example"]);
+  const deniedPlan = Core.resolveRunPlan(state, { id: "agent-1" }, provider, "use portable-example", "max");
+  assert.deepEqual(deniedPlan.skillIds, ["portable-example"]);
+  assert.deepEqual(deniedPlan.permissions, [], "deny policy grants no skill permissions");
   const plan = Core.resolveRunPlan(state, { id: "agent-1" }, provider, "hello", "eco");
   assert.equal(plan.budgets.toolRounds, 2);
   assert.equal(plan.reasoning.native, false);

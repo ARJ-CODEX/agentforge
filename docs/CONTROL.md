@@ -8,10 +8,10 @@ AgentForge Desktop on Windows and Linux can control its internal browser and, wh
 
 - **Plan** — read-only status, capabilities, and browser tab list. No control actions.
 - **Ask** — approve every control action.
-- **Auto / Safe** — safe read/navigation actions may run; changing and sensitive actions ask.
+- **Auto / Safe** — safe status and navigation-history actions may run; agent navigate/inspect, changing, and sensitive actions ask.
 - **Full Access** — ordinary actions may run; sensitive actions still require per-action approval.
 
-Sensitive actions include screenshots, browser click/type/key, computer mouse/keyboard, clipboard read/write, app launch, AgentForge focus, file write/open, tab close, and opening externally. Secret-like text is blocked from automated typing, clipboard write, and file write. Clipboard or file reads containing secret-like text are blocked.
+Sensitive actions include agent browser navigate/inspect, screenshots, browser click/type/key, computer mouse/keyboard, clipboard read/write, app launch, AgentForge focus, file list/read/write/open, window titles, tab close, and opening externally. Approval is confirmed only in a native main-process dialog; the renderer cannot approve its own request. Secret-like text is blocked from automated typing, clipboard write, and file write. Clipboard or file reads containing secret-like text are blocked.
 
 ## Browser control
 
@@ -38,3 +38,5 @@ Actions are rate-limited, run one at a time, and recorded in a redacted local au
 - Linux X11 OS input uses `xdotool` if installed. Wayland compositors deliberately restrict synthetic input and capture; `wtype`/`ydotool` and portal consent may be required, and some actions will report unsupported.
 - Electron does not expose focusing arbitrary external windows. AgentForge offers AgentForge focus, window-title listing, and allowlisted app launch instead of pretending otherwise.
 - Web, PWA, and Android builds cannot control the computer. They show the Control section with an honest unavailable state.
+
+Agent `navigate` and `inspect` are sensitive in every mode, including Auto / Safe and Full Access. If control status cannot be confirmed or the mode is invalid/corrupt, execution fails closed. Approval requests are rate-limited and confirmed in the native main-process dialog. Queued actions re-check the session generation before running, so emergency stop, disable, or reconfiguration invalidates queued work. If the visible indicator or emergency-stop shortcut cannot be established, control stays disabled.

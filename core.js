@@ -99,20 +99,57 @@
     seen.add(candidate);
     return candidate;
   }
+  function isPrivateOrReservedHost(rawHost) {
+    let host = String(rawHost || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    try { host = decodeURIComponent(host); } catch { return true; }
+    if (!host) return true;
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+        host.endsWith(".internal") || host === "metadata" || host.startsWith("metadata.") ||
+        host === "instance-data" || host.startsWith("instance-data.")) return true;
+    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (v4) {
+      const [a, b] = [Number(v4[1]), Number(v4[2])];
+      if (v4.slice(1).some((part) => Number(part) > 255)) return true;
+      return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+        (a === 100 && b >= 64 && b <= 127) || (a === 192 && b === 0) ||
+        (a === 198 && (b === 18 || b === 19)) || a >= 240 ||
+        (a === 198 && b === 51) || (a === 203 && b === 0) || (a === 192 && b === 88);
+    }
+    if (host.includes(":")) {
+      const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(host);
+      if (mapped) return isPrivateOrReservedHost(mapped[1]);
+      const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+      if (mappedHex) {
+        const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16);
+        return isPrivateOrReservedHost(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+      }
+      return host === "::" || host === "::1" || /^f[cd]/.test(host) ||
+        /^fe[89ab]/.test(host) || /^ff/.test(host) || /^2001:db8:/.test(host) ||
+        host.startsWith("64:ff9b:") || host.startsWith("100::");
+    }
+    return false;
+  }
+  function isMetadataHost(rawHost) {
+    const host = String(rawHost || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    return ["169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254",
+      "metadata.google.internal", "metadata", "instance-data"].includes(host) ||
+      host.startsWith("metadata.") || host.startsWith("instance-data.") ||
+      /^169\.254\./.test(host);
+  }
   function validHttpUrl(value, allowPrivateHttp = true) {
     try {
       const url = new URL(str(value, 2048).trim());
       if (url.username || url.password) return "";
       url.hash = "";
-      const hostName = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-      if (["169.254.169.254", "fd00:ec2::254", "metadata.google.internal", "metadata"].includes(hostName)) return "";
-      if (url.protocol === "https:") return url.toString().replace(/\/$/, "");
+      const hostName = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+      if (isMetadataHost(hostName)) return "";
+      const privateHost = isPrivateOrReservedHost(hostName);
+      if (url.protocol === "https:") {
+        if (privateHost && !allowPrivateHttp) return "";
+        return url.toString().replace(/\/$/, "");
+      }
       if (url.protocol !== "http:" || !allowPrivateHttp) return "";
-      const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-      const privateHost = host === "localhost" || host === "::1" || host === "0.0.0.0" ||
-        /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.endsWith(".local") ||
-        /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
       return privateHost ? url.toString().replace(/\/$/, "") : "";
     } catch { return ""; }
   }
@@ -873,7 +910,8 @@
   function exportPrompts(prompts) {
     const seen = new Set();
     return { app: "AgentForge", type: "prompt-library", version: 1, exportedAt: new Date().toISOString(),
-      prompts: arr(prompts, LIMITS.prompts).map((prompt) => normalizePrompt(prompt, seen)).filter(Boolean) };
+      prompts: arr(prompts, LIMITS.prompts).map((prompt) => normalizePrompt(prompt, seen)).filter(Boolean)
+        .map((prompt) => ({ ...prompt, title: redactCodeSecrets(prompt.title), body: redactCodeSecrets(prompt.body), tags: prompt.tags.map((tag) => redactCodeSecrets(tag)) })) };
   }
   function parsePromptImport(text) {
     if (typeof text !== "string" || text.length > LIMITS.importBytes) throw new Error("Prompt import file is too large.");
@@ -1102,17 +1140,22 @@
     return { language: largest[1] || "text", content: largest[2].replace(/\n$/, "").slice(0, LIMITS.codeFileChars) };
   }
   function redactCodeSecrets(text) {
-    const keyName = "[\\w-]{0,40}(?:api[_-]?key|apikey|access[_-]?token|accesstoken|auth[_-]?token|refresh[_-]?token|client[_-]?secret|clientsecret|private[_-]?key|password|passwd|secret|credential|token)";
+    const keyName = "[\\w-]{0,40}(?:api[_ -]?key|apikey|access[_-]?token|accesstoken|auth[_-]?token|refresh[_-]?token|client[_-]?secret|clientsecret|private[_-]?key|password|passwd|pwd|secret|credential|token)[\\w-]{0,40}";
     return String(text || "")
-      .replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[redacted-secret]")
+      .replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted-secret]")
+      .replace(/https?:\/\/[^\s"']*(?:webhook|hooks\.)[^\s"']*/gi, "[redacted-secret]")
+      .replace(/\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g, "[redacted-secret]")
+      .replace(/\bya29\.[0-9A-Za-z_-]{10,}\b/g, "[redacted-secret]")
       .replace(/\b(sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|dop_v1_[A-Za-z0-9]{32,})\b/g, "[redacted-secret]")
-      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted-secret]")
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, "[redacted-secret]")
       .replace(/(Authorization\s*[:=]\s*(?:Bearer|Basic|Token)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redacted-secret]")
-      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "Bearer [redacted-secret]")
-      .replace(/((?:x-api-key|api-key|cookie|set-cookie)\s*[:=]\s*)[^\s"',;}\]]{6,}/gi, "$1[redacted-secret]")
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted-secret]")
+      .replace(/((?:cookie|set-cookie)\s*[:=]\s*)[^\r\n]+/gi, "$1[redacted-secret]")
+      .replace(/((?:x-api-key|api-key)\s*[:=]\s*)[^\s"',;}\]]{6,}/gi, "$1[redacted-secret]")
       .replace(/([a-z][a-z0-9+.-]{0,31}:\/\/[^:\s/@]+:).+(@[^@\s/]+(?:\/|\s|$))/gi, "$1[redacted-secret]$2")
-      .replace(/([?&](?:api[_-]?key|access[_-]?token|password|secret)=)[^&\s]+/gi, "$1[redacted-secret]")
-      .replace(new RegExp(`(["']?${keyName}["']?\\s*[:=]\\s*)["'][^"']+["']`, "gi"), "$1\"[redacted-secret]\"")
+      .replace(/([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth|authorization|code|key|password|passwd|pwd|secret|session|sig|signature|token)=)[^&\s]+/gi, "$1[redacted-secret]")
+      .replace(/((?:x-auth-token|x-access-token|private-token)\s*[:=]\s*)[^\s"',;}\]]+/gi, "$1[redacted-secret]")
+      .replace(new RegExp(`(["']?${keyName}["']?\\s*[:=]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')`, "gi"), "$1\"[redacted-secret]\"")
       .replace(new RegExp(`(["']?${keyName}["']?\\s*[:=]\\s*)[^\\s"',;}\\]]{6,}`, "gi"), "$1[redacted-secret]");
   }
   function codeContext(project, activeFileId, mode = "active", maxChars = 60000) {
@@ -1643,8 +1686,23 @@
       } : null).filter(Boolean).slice(-2000)
     };
   }
+  function redactExportValue(value, key = "", depth = 0) {
+    if (depth > 20) return null;
+    if (typeof value === "string") {
+      if (/^(id|agentId|providerId|folderId|promptId|assetId|activeAgentId|activeConversationId|selectedConversationFolderId|activeCodeProjectId|activeFileId|summaryMessageId)$/.test(key)) return value;
+      if (/^(apiKey|authHeader|token|refreshToken|clientSecret|password|secret)$/i.test(key)) return "";
+      return redactCodeSecrets(value);
+    }
+    if (Array.isArray(value)) return value.map((item) => redactExportValue(item, key, depth + 1));
+    if (value && typeof value === "object") {
+      const out = {};
+      for (const [childKey, item] of Object.entries(value)) out[childKey] = redactExportValue(item, childKey, depth + 1);
+      return out;
+    }
+    return value;
+  }
   function exportState(state) {
-    const clean = normalizeState(state);
+    const clean = redactExportValue(normalizeState(state));
     clean.support = defaultSupport();
     if (clean.companion) clean.companion.token = "";
     for (const provider of clean.providers) provider.apiKey = "";
@@ -1671,11 +1729,14 @@
     if (!raw) throw new Error("Import file is not an AgentForge backup.");
     const state = normalizeState(raw);
     state.support = defaultSupport();
+    if (state.companion) { state.companion.token = ""; state.companion.status = "not-paired"; state.companion.requests = []; state.companion.approvals = []; }
     for (const provider of state.providers) provider.apiKey = "";
     for (const server of state.mcpServers) server.authHeader = "";
     for (const project of state.codeProjects) {
-      project.files = project.files.filter((f) => !isSecretCodePath(f.path));
-      project.checkpoints = project.checkpoints.map((cp) => ({ ...cp, files: cp.files.filter((f) => !isSecretCodePath(f.path)) }));
+      project.files = project.files.filter((f) => !isSecretCodePath(f.path))
+        .map((f) => ({ ...f, content: redactCodeSecrets(f.content), draft: redactCodeSecrets(f.draft) }));
+      project.checkpoints = project.checkpoints.map((cp) => ({ ...cp, files: cp.files.filter((f) => !isSecretCodePath(f.path))
+        .map((f) => ({ ...f, content: redactCodeSecrets(f.content), draft: redactCodeSecrets(f.draft) })) }));
     }
     return state;
   }
@@ -1874,7 +1935,7 @@
     async initialize(signal) {
       const result = await this.request("initialize", {
         protocolVersion: "2025-03-26", capabilities: {},
-        clientInfo: { name: "AgentForge", version: "1.0.0" }
+        clientInfo: { name: "AgentForge", version: "1.1.0" }
       }, signal);
       this.protocolVersion = str(result && result.protocolVersion, 40, "2025-03-26");
       await this.request("notifications/initialized", {}, signal).catch(() => null);
@@ -2391,11 +2452,47 @@
   const PERMISSION_EFFECTS = Object.freeze(["allow", "ask", "deny"]);
   const SECRET_RESOURCE = /(^|[\/\\])(\.env(\..*)?|\.envrc|id_(rsa|ed25519|ecdsa|dsa)(\.pub)?|.*\.(pem|key|p12|pfx|keystore|jks|keytab|ovpn|wallet))$|(^|[\/\\._-])(credentials?|secrets?)($|[\/\\._-])/i;
   function isSecretResource(resource) {
-    const value = String(resource ?? "").trim();
+    let value = String(resource ?? "").trim();
     if (!value) return false;
-    return SECRET_RESOURCE.test(value) || isSecretCodePath(value.replace(/\\/g, "/"));
+    for (let i = 0; i < 3; i++) {
+      try {
+        const decoded = decodeURIComponent(value);
+        if (decoded === value) break;
+        value = decoded;
+      } catch { break; }
+    }
+    value = value.replace(/\\/g, "/").replace(/\/+$/, "");
+    const variants = [value, value.replace(/[. ]+$/, ""), value.replace(/:[^/]*$/, "")];
+    return variants.some((item) => SECRET_RESOURCE.test(item) || isSecretCodePath(item) ||
+      /(^|\/)(\.ssh|\.aws|\.gnupg|\.kube)(\/|$)/i.test(item));
   }
   const globCache = new Map();
+  // Token kinds: 0 literal char, 1 "?" (one non-separator), 2 "*" (any run
+  // without separator), 3 "**" (any run), 4 "**/" (empty or run ending "/").
+  function globTokens(p) {
+    const cached = globCache.get(p);
+    if (cached) return cached;
+    const tokens = [];
+    for (let i = 0; i < p.length; i++) {
+      const c = p[i];
+      if (c === "*") {
+        let kind = 2;
+        if (p[i + 1] === "*") { i++; kind = p[i + 1] === "/" ? (i++, 4) : 3; }
+        // Collapse adjacent stars: "**" absorbs "*", "**/" absorbs both
+        // only when it directly follows (a/**/b keeps its slash token).
+        const prev = tokens[tokens.length - 1];
+        if (prev && (prev.kind === 2 || prev.kind === 3) && kind !== 4) {
+          if (kind === 3) prev.kind = 3;
+          continue;
+        }
+        tokens.push({ kind, ch: "" });
+      } else if (c === "?") tokens.push({ kind: 1, ch: "" });
+      else tokens.push({ kind: 0, ch: c.toLowerCase() });
+    }
+    if (globCache.size >= 1000) globCache.clear();
+    globCache.set(p, tokens);
+    return tokens;
+  }
   function globMatch(pattern, value) {
     const p = String(pattern ?? "");
     const v = String(value ?? "");
@@ -2407,39 +2504,94 @@
       const dir = p.slice(0, -3);
       return v.toLowerCase() === dir.toLowerCase() || v.toLowerCase().startsWith(`${dir.toLowerCase()}/`);
     }
-    const cached = globCache.get(p);
-    if (cached) return cached.test(v);
-    let re = "^";
-    for (let i = 0; i < p.length; i++) {
-      const c = p[i];
-      if (c === "*") {
-        if (p[i + 1] === "*") {
-          i++;
-          if (p[i + 1] === "/") { re += "(?:.*/)?"; i++; }
-          else re += ".*";
-        } else re += "[^/\\\\]*";
-      } else if (c === "?") re += "[^/\\\\]";
-      else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    // Iterative DP wildcard match: O(tokens x value), no regex
+    // backtracking, so "*a*a*a...b" against long input cannot hang (N3).
+    const tokens = globTokens(p);
+    const lower = v.toLowerCase();
+    let dp = new Uint8Array(v.length + 1);
+    dp[0] = 1;
+    for (const token of tokens) {
+      const next = new Uint8Array(v.length + 1);
+      if (token.kind === 0 || token.kind === 1) {
+        for (let j = 0; j < v.length; j++) {
+          if (!dp[j]) continue;
+          const ch = lower[j];
+          if (token.kind === 0 ? ch === token.ch : ch !== "/" && ch !== "\\") next[j + 1] = 1;
+        }
+      } else if (token.kind === 2 || token.kind === 3) {
+        for (let j = 0; j <= v.length; j++) {
+          next[j] = dp[j] || (j > 0 && next[j - 1] &&
+            (token.kind === 3 || (lower[j - 1] !== "/" && lower[j - 1] !== "\\"))) ? 1 : 0;
+        }
+      } else { // "**/": empty, or any run that ends with "/"
+        let prefix = 0;
+        for (let j = 0; j <= v.length; j++) {
+          next[j] = dp[j] || (j > 0 && lower[j - 1] === "/" && prefix) ? 1 : 0;
+          prefix = prefix || dp[j];
+        }
+      }
+      dp = next;
+      if (!dp.some(Boolean)) return false;
     }
-    re += "$";
-    const compiled = new RegExp(re, "i");
-    if (globCache.size >= 1000) globCache.clear();
-    globCache.set(p, compiled);
-    return compiled.test(v);
+    return Boolean(dp[v.length]);
   }
   function normalizePermissionRule(rule) {
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) return null;
     const action = String(rule.action ?? rule.permission ?? "").trim().slice(0, 64);
-    const resource = String(rule.resource ?? rule.pattern ?? rule.path ?? "*").trim().slice(0, 512) || "*";
+    const resourceRaw = rule.resource ?? rule.pattern ?? rule.path;
+    const resource = String(resourceRaw ?? "*").trim().slice(0, 512) || "*";
     const effectRaw = String(rule.effect ?? rule.decision ?? "").trim().toLowerCase();
-    const effect = PERMISSION_EFFECTS.includes(effectRaw) ? effectRaw : null;
+    const denySynonym = /^(deny|denied|denny|block|blocked|forbid|forbidden|reject|rejected|refuse|refused|never)$/.test(effectRaw);
+    let effect = PERMISSION_EFFECTS.includes(effectRaw) ? effectRaw : denySynonym ? "deny" : null;
+    // An allow rule with no explicit resource must not silently become
+    // allow-everything; downgrade it to ask (fail-closed).
+    if (effect === "allow" && (resourceRaw === undefined || resourceRaw === null || String(resourceRaw).trim() === "")) effect = "ask";
     if (!action || !effect || !/^[A-Za-z0-9_.:*-]+$/.test(action)) return null;
     if (/[\0\r\n]/.test(resource)) return null;
-    return { action, resource, effect };
+    const normalized = { action, resource, effect };
+    if (rule.exact === true) normalized.exact = true;
+    return normalized;
   }
   function normalizePermissionRules(rules, cap = 500) {
     const limit = Math.max(0, Math.min(2000, Math.floor(Number(cap)) || 0)) || 500;
-    return (Array.isArray(rules) ? rules : []).slice(0, limit * 4).map(normalizePermissionRule).filter(Boolean).slice(0, limit);
+    const list = Array.isArray(rules) ? rules : [];
+    // Scan the whole list: slicing the input first could silently drop a
+    // deny placed after many allows (H-A). Retention is bounded, but
+    // restrictions are never dropped in favour of allows.
+    const allows=[];const asks=[];const denies=[];let total=0;
+    for (const raw of list) {
+      let rule = normalizePermissionRule(raw);
+      if (!rule && raw && typeof raw === "object" && !Array.isArray(raw)) {
+        const effectRaw = String(raw.effect ?? raw.decision ?? "").trim().toLowerCase();
+        if (/deny|denied|denny|block|forbid|reject|refuse|never/.test(effectRaw)) {
+          rule = { action: "*", resource: "*", effect: "deny" };
+        }
+      }
+      if (!rule) continue;
+      total++;
+      const bucket = rule.effect==="deny"?denies:rule.effect==="ask"?asks:allows;
+      if (bucket.length < limit) bucket.push(rule);
+    }
+    if (total <= limit) {
+      // Rebuild in original relative order is unnecessary for <=limit only
+      // if buckets retained everything; preserve exact order by re-scan.
+      const out=[];
+      for (const raw of list) {
+        let rule=normalizePermissionRule(raw);
+        if (!rule && raw && typeof raw==="object" && !Array.isArray(raw)) {
+          const e=String(raw.effect ?? raw.decision ?? "").trim().toLowerCase();
+          if (/deny|denied|denny|block|forbid|reject|refuse|never/.test(e)) rule={action:"*",resource:"*",effect:"deny"};
+        }
+        if (rule) out.push(rule);
+      }
+      return out;
+    }
+    if (denies.length >= limit) return [{ action:"*", resource:"*", effect:"deny" }];
+    const restrictions=[...asks,...denies];
+    if (restrictions.length >= limit) {
+      return [{ action:"*", resource:"*", effect:"ask" }, ...denies].slice(0,limit);
+    }
+    return [...allows.slice(0, limit-restrictions.length), ...restrictions];
   }
   function normalizeWorkspaceRoots(value, cap = 50) {
     const limit = Math.max(0, Math.min(200, Math.floor(Number(cap)) || 0)) || 50;
@@ -2535,28 +2687,29 @@
           return rule && typeof rule === "object" &&
             (rule.action ?? rule.permission) === snap[0] &&
             (rule.resource ?? rule.pattern ?? rule.path) === snap[1] &&
-            (rule.effect ?? rule.decision) === snap[2];
+            (rule.effect ?? rule.decision) === snap[2] && Boolean(rule.exact) === snap[3];
         })) return cached.entries;
-    const entries = normalizePermissionRules(rules, 2000).map((rule) => {
+    const normalized = normalizePermissionRules(rules, 2000);
+    const entries = normalized.map((rule) => {
       const pattern = rule.resource;
       const dirGlob = pattern.endsWith("/**") && !pattern.slice(0, -3).includes("*") && !pattern.slice(0, -3).includes("?");
       return {
         rule,
-        kind: pattern === "*" ? "star" : dirGlob ? "dir" : !pattern.includes("*") && !pattern.includes("?") ? "literal" : "glob",
+        kind: rule.exact ? "literal" : pattern === "*" ? "star" : dirGlob ? "dir" : !pattern.includes("*") && !pattern.includes("?") ? "literal" : "glob",
         resourceLower: pattern.toLowerCase(),
         dirLower: dirGlob ? pattern.slice(0, -3).toLowerCase() : "",
         prefixLower: dirGlob ? pattern.slice(0, -2).toLowerCase() : ""
       };
     });
     const snapshot = rules.map((rule) => rule && typeof rule === "object"
-      ? [rule.action ?? rule.permission, rule.resource ?? rule.pattern ?? rule.path, rule.effect ?? rule.decision]
+      ? [rule.action ?? rule.permission, rule.resource ?? rule.pattern ?? rule.path, rule.effect ?? rule.decision, Boolean(rule.exact)]
       : [undefined, undefined, undefined]);
     normalizedRuleCache.set(rules, { entries, snapshot });
     return entries;
   }
   function evaluatePermission(rules, action, resource, fallback = "ask") {
     const clean = cleanRulesCached(rules);
-    const act = String(action ?? "").slice(0, 64);
+    const act = String(action ?? "").slice(0, 64).toLowerCase();
     const res = String(resource ?? "*").slice(0, 1024) || "*";
     let decision = null;
     const resLower = res.toLowerCase();
@@ -2569,7 +2722,7 @@
         : globMatch(rule.resource, res);
       if (matched) decision = rule;
     }
-    const secret = isSecretResource(res) && ["read", "edit", "write", "delete", "shell", "external_directory"].includes(act);
+    const secret = isSecretResource(res);
     if (secret && !(decision && decision.effect === "allow" && decision.resource === res)) {
       return { effect: "deny", reason: "Secret-looking resource is protected by default.", rule: decision, secret: true };
     }
@@ -2586,7 +2739,10 @@
     hasOnce(action, resource) { return this.once.has(this.key(action, resource)); }
     consumeOnce(action, resource) { return this.once.delete(this.key(action, resource)); }
     approveAlways(action, resourcePattern) {
-      const rule = normalizePermissionRule({ action, resource: resourcePattern, effect: "allow" });
+      // Saved approvals are exact literals, never globs: a resource that
+      // happens to contain * or ? must match only itself.
+      if (String(resourcePattern ?? "").trim() === "*" || String(action ?? "").trim() === "*") return null;
+      const rule = normalizePermissionRule({ action, resource: resourcePattern, effect: "allow", exact: true });
       if (rule && !this.saved.some((r) => r.action === rule.action && r.resource === rule.resource)) {
         this.saved.push(rule);
         if (this.saved.length > 500) this.saved.splice(0, this.saved.length - 500);
@@ -2599,15 +2755,18 @@
     }
     clear() { this.saved = []; this.once.clear(); }
     savedRules() { return this.saved.map((rule) => ({ ...rule })); }
+    hasSavedExact(action, resource) {
+      return this.saved.some((rule) => rule.effect === "allow" && rule.exact === true &&
+        rule.action === String(action ?? "") && rule.resource === String(resource ?? ""));
+    }
     decide(rules, action, resource, fallback = "ask") {
       const base = evaluatePermission(rules, action, resource, fallback);
       if (base.effect === "deny") {
         // A saved exact-path allow is the one explicit exception to the
         // secret hard-deny; it never overrides a deny rule.
         if (base.secret && !(base.rule && base.rule.effect === "deny")) {
-          const saved = evaluatePermission(this.saved, action, resource, "ask");
-          if (saved.effect === "allow" && saved.rule && saved.rule.resource === String(resource ?? "")) {
-            return { effect: "allow", reason: "Saved exact-path approval for this session.", rule: saved.rule, secret: true };
+          if (this.hasSavedExact(action, resource)) {
+            return { effect: "allow", reason: "Saved exact-path approval for this session.", rule: null, secret: true };
           }
         }
         return base;
@@ -2616,8 +2775,9 @@
       if (this.consumeOnce(action, resource)) {
         return { effect: "allow", reason: "One-time approval consumed.", rule: null, secret: base.secret };
       }
-      const saved = evaluatePermission(this.saved, action, resource, "ask");
-      if (saved.effect === "allow") return { effect: "allow", reason: "Saved approval for this session.", rule: saved.rule, secret: base.secret };
+      if (this.hasSavedExact(action, resource)) {
+        return { effect: "allow", reason: "Saved approval for this session.", rule: null, secret: base.secret };
+      }
       return base;
     }
   }
@@ -2877,10 +3037,16 @@
     const rawMax = Number(spec.maxDepth ?? parentObj.maxDepth ?? parentObj.childAgentMaxDepth);
     const maxDepth = Math.max(1, Math.min(4, Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : 1));
     if (depth >= maxDepth) return { ok: false, reason: `Child-agent depth limit (${maxDepth}) reached.` };
-    const parentDenies = normalizePermissionRules(parentObj.rules ?? parentObj.permissionRules, 1000)
-      .filter((r) => r.effect === "deny");
+    const parentRestrictions = normalizePermissionRules(parentObj.rules ?? parentObj.permissionRules, 1000)
+      .filter((r) => r.effect !== "allow");
     const childRules = normalizePermissionRules(spec.rules ?? spec.permissionRules, 1000);
-    const rules = [...childRules, ...parentDenies].slice(0, 2000);
+    const rules = normalizePermissionRules([...childRules, ...parentRestrictions], 2000);
+    const modeRank = { plan: 0, ask: 1, auto: 2, full: 3 };
+    const parentMode = modeRank[parentObj.permissionMode] !== undefined ? parentObj.permissionMode : null;
+    const childMode = modeRank[spec.permissionMode] !== undefined ? spec.permissionMode : parentMode;
+    const permissionMode = parentMode && childMode
+      ? (modeRank[parentMode] <= modeRank[childMode] ? parentMode : childMode)
+      : childMode || "ask";
     return {
       ok: true,
       child: {
@@ -2890,7 +3056,8 @@
         depth: depth + 1,
         maxDepth,
         background: spec.background !== false,
-        // Parent denies are appended last, so last-match-wins keeps them final.
+        permissionMode,
+        // Parent restrictions are appended last, so last-match-wins keeps them final.
         rules,
         permissionRules: rules.map((rule) => ({ ...rule }))
       }
@@ -3125,33 +3292,47 @@
     };
   }
   const READ_ONLY_BUILTIN_TOOLS = new Set(["calculator", "current_datetime", "date_time", "text_transform", "search_memory", "search_knowledge"]);
+  // Secret scanning must never silently truncate: anything beyond this
+  // cap is flagged oversized and fails closed (ask), so padding a call
+  // past the scan window cannot hide a secret path or value (N1/N2).
+  const SECRET_SCAN_CAP = 262144;
   function toolCallParts(call) {
     const source = call && typeof call === "object" ? call : {};
     const fn = source.function && typeof source.function === "object" ? source.function : {};
     const name = str(source.name ?? source.tool ?? fn.name, 128).trim();
     let args = null;
+    let argsTruncated = false;
     for (const candidate of [source.arguments, source.input, source.args, source.parameters, fn.arguments]) {
       if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) { args = candidate; break; }
       if (typeof candidate === "string" && candidate.trim()) {
+        if (candidate.length > SECRET_SCAN_CAP) { argsTruncated = true; continue; }
         try { const parsed = JSON.parse(candidate); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed; } catch { /* keep raw text */ }
         if (args) break;
       }
     }
     if (!args) {
-      const text = str(source.argumentsText ?? fn.argumentsText, 100000).trim();
-      if (text) {
+      const rawText = source.argumentsText ?? fn.argumentsText;
+      if (typeof rawText === "string" && rawText.length > SECRET_SCAN_CAP) argsTruncated = true;
+      const text = str(rawText, SECRET_SCAN_CAP).trim();
+      if (text && !argsTruncated) {
         try { const parsed = JSON.parse(text); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed; } catch { /* keep raw text */ }
       }
     }
-    const argsText = str(source.argumentsText ?? fn.argumentsText ??
-      (typeof source.arguments === "string" ? source.arguments : ""), 100000) ||
-      (args ? stableStringify(args).slice(0, 20000) : "");
-    return { name, args: args || {}, argsText };
+    const rawArgsText = source.argumentsText ?? fn.argumentsText ??
+      (typeof source.arguments === "string" ? source.arguments : "");
+    if (typeof rawArgsText === "string" && rawArgsText.length > SECRET_SCAN_CAP) argsTruncated = true;
+    let argsText = str(rawArgsText, SECRET_SCAN_CAP);
+    if (!argsText && args) {
+      const serialized = stableStringify(args);
+      if (serialized.length > SECRET_SCAN_CAP) argsTruncated = true;
+      argsText = serialized.slice(0, SECRET_SCAN_CAP);
+    }
+    return { name, args: args || {}, argsText, argsTruncated };
   }
   function findArgString(args, keys) {
     const queue = [{ value: args, depth: 0 }];
     const seen = new Set();
-    while (queue.length) {
+    while (queue.length && seen.size < 500) {
       const { value, depth } = queue.shift();
       if (!value || typeof value !== "object" || seen.has(value)) continue;
       seen.add(value);
@@ -3160,7 +3341,7 @@
       }
       if (depth < 2) {
         for (const item of Object.values(value).slice(0, 50)) {
-          if (item && typeof item === "object") queue.push({ value: item, depth: depth + 1 });
+          if (item && typeof item === "object" && queue.length < 500) queue.push({ value: item, depth: depth + 1 });
         }
       }
     }
@@ -3168,15 +3349,93 @@
   }
   function extractSecretPaths(text) {
     const found = [];
-    for (const token of String(text ?? "").slice(0, 20000).split(/[\s"'`;,|&<>(){}\[\]]+/)) {
+    const raw = String(text ?? "");
+    // Oversized input cannot be fully scanned: report a sentinel that no
+    // exact allow can match, so the decision fails closed instead of
+    // missing a secret path hidden past the old 20k window (N2).
+    if (raw.length > SECRET_SCAN_CAP + 8192) found.push("[oversized-input]");
+    let source = raw.slice(0, SECRET_SCAN_CAP + 8192);
+    // Decode unicode escapes and shell quote/backslash obfuscation
+    // (.e''nv, .e\\nv) before tokenizing.
+    source = source.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    source = source.replace(/''|""/g, "").replace(/(?<=[A-Za-z0-9._-])['"\\]+(?=[A-Za-z0-9._-])/g, "");
+    const secretNames = [".env", ".env.local", "id_rsa", "id_ed25519", "credentials", "credentials.json", ".npmrc", ".netrc", "auth.json", "kubeconfig", "secret.pem", "private.key"];
+    for (const token of source.split(/[\s"'`;,|&<>(){}\[\]]+/)) {
       const cleaned = token.replace(/^[=:\-]+/, "").replace(/[.:]+$/, "");
-      if (cleaned && cleaned.length <= 1024 && isSecretResource(cleaned) && !found.includes(cleaned)) found.push(cleaned);
+      if (!cleaned || cleaned.length > 1024) continue;
+      let hit = isSecretResource(cleaned);
+      if (!hit && /[*?]/.test(cleaned) && cleaned !== "*") {
+        const base = cleaned.split(/[\\/]/).pop() || "";
+        if (base === "*" || base === "?") continue;
+        hit = secretNames.some((name) => globMatch(base, name)) ||
+          /(^|[\\/])\.env[*?]/i.test(cleaned) || /[*?][^\\/]*\.(pem|key)$/i.test(cleaned);
+      }
+      if (hit && !found.includes(cleaned)) found.push(cleaned);
       if (found.length >= 10) break;
     }
     return found;
   }
+  function hasSecretLikeArgs(args, argsText) {
+    const secretKey = /(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|credential|authorization|cookie|secret|token)/i;
+    // Bounded walk (N4): caps on visited nodes, queue length, entry count
+    // and scanned characters. Exceeding any cap fails closed (treated as
+    // secret-like) instead of silently skipping the rest (N1).
+    const queue = [{ value: args, depth: 0 }]; const seen = new Set();
+    let entries = 0; let scannedChars = 0;
+    while (queue.length) {
+      if (seen.size >= 2000 || queue.length > 2000) return true;
+      const { value, depth } = queue.shift();
+      if (!value || typeof value !== "object" || seen.has(value)) continue;
+      seen.add(value);
+      for (const [key, item] of Object.entries(value)) {
+        if (++entries > 10000) return true;
+        if (secretKey.test(key) && item !== "" && item !== null && item !== undefined && item !== false) return true;
+        if (typeof item === "string") {
+          scannedChars += item.length;
+          if (scannedChars > SECRET_SCAN_CAP) return true;
+          if (item.length >= 8 && redactCodeSecrets(item) !== item) return true;
+        } else if (item && typeof item === "object") {
+          if (depth >= 8) return true;
+          queue.push({ value: item, depth: depth + 1 });
+        }
+      }
+    }
+    const text = String(argsText ?? "");
+    if (text.length > SECRET_SCAN_CAP) return true;
+    return redactCodeSecrets(text) !== text;
+  }
+  function digestStringify(value, seen = new Set(), depth = 0) {
+    if (depth > 32) return '"[depth]"';
+    if (value === null) return "null";
+    if (typeof value === "bigint") return `"${value.toString()}n"`;
+    if (typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (seen.has(value)) return '"[cycle]"';
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) return `[${value.map((v)=>digestStringify(v,seen,depth+1)).join(",")}]`;
+      const keys=Object.keys(value).sort();
+      return `{${keys.map((k)=>`${JSON.stringify(k)}:${digestStringify(value[k],seen,depth+1)}`).join(",")}}`;
+    } finally { seen.delete(value); }
+  }
+  function argsDigest(args) {
+    // Binding digest over the full, stably ordered, redacted argument set
+    // (no truncation, so a changed tail cannot collide). Secret-like calls
+    // additionally get a one-time nonce in permissionDecisionForTool, so a
+    // redacted secret value can never make two calls share an approval.
+    const text = redactCodeSecrets(digestStringify(args));
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57, h3 = 0x9e3779b9, h4 = 0x85ebca6b;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+      h3 = Math.imul(h3 ^ ch, 2246822507); h4 = Math.imul(h4 ^ ch, 3266489909);
+    }
+    const mix=(a,b)=>Math.imul(a^(a>>>16),2246822507)^Math.imul(b^(b>>>13),3266489909);
+    return [mix(h1,h2),mix(h2,h3),mix(h3,h4),mix(h4,h1)]
+      .map((h)=>(h>>>0).toString(16).padStart(8,"0")).join("");
+  }
+  let secretApprovalNonce = 0;
   function toolActionResource(call, isMcp = false) {
-    const { name, args, argsText } = toolCallParts(call);
+    const { name, args, argsText, argsTruncated } = toolCallParts(call);
     const lower = name.toLowerCase();
     const path = findArgString(args, ["path", "file", "filePath", "filepath", "filename", "fileName", "directory", "dir", "folder", "cwd"]);
     const command = findArgString(args, ["command", "cmd", "script", "shellCommand"]);
@@ -3206,13 +3465,16 @@
     if (!resource) { resource = name || "*"; resourceKind = "name"; }
     resource = redactCodeSecrets(resource.slice(0, 8192)).slice(0, 1024);
     const controlAction = ["browser_control", "computer_control"].includes(lower) ? str(args.action, 80) : "";
-    const controlSensitive = ["screenshot", "click", "type", "key", "close_tab", "open_external", "launch_app", "mouse_move", "mouse_click", "mouse_scroll", "clipboard_read", "clipboard_write", "file_write", "file_open", "focus_agentforge"].includes(controlAction);
-    const highRisk = Boolean(isMcp) || controlSensitive ||
-      /delete|remove|destroy|drop|truncate|secret|password|token|private[_-]?key|publish|payment|transfer/i.test(`${name} ${argsText.slice(0, 20000)}`);
+    const controlSensitive = ["navigate", "inspect", "screenshot", "click", "type", "key", "close_tab", "open_external", "launch_app", "mouse_move", "mouse_click", "mouse_scroll", "clipboard_read", "clipboard_write", "file_read", "file_write", "file_open", "focus_agentforge", "windows", "file_list"].includes(controlAction);
+    const envDump = /(^|[;&|]\s*|\b(?:sudo|command)\s+)(env|printenv|set|export\s+-p|declare\s+-x|compgen\s+-e)(\s|$|;|&|\|)/i.test(command || "");
+    const secretArgs = envDump || argsTruncated || hasSecretLikeArgs(args, argsText);
+    const destructiveShell = /(^|[;&|]\s*)(rm\s+(-[a-z]*[rf]|--recursive|--force)|rmdir\b|del\s+\/[sq]|format\s+[a-z]:|mkfs\b|dd\s+.*\bof=|shutdown\b|reboot\b|kill\s+-9|chmod\s+-R|chown\s+-R)/i.test(command || "");
+    const highRisk = Boolean(isMcp) || controlSensitive || secretArgs || destructiveShell ||
+      /delete|remove|destroy|drop|truncate|secret|password|token|private[_-]?key|publish|payment|transfer/i.test(`${name} ${argsText}`);
     return {
-      action, actions, resource, resourceKind, name,
-      readOnly: !isMcp && (READ_ONLY_BUILTIN_TOOLS.has(lower) || (controlAction && ["status", "tabs", "inspect", "capabilities", "windows"].includes(controlAction))),
-      highRisk,
+      action, actions, resource, resourceKind, name, argsDigest: argsDigest(args),
+      readOnly: !isMcp && !secretArgs && !controlSensitive && READ_ONLY_BUILTIN_TOOLS.has(lower),
+      highRisk, secretArgs,
       secretPaths: extractSecretPaths(`${resource} ${argsText}`)
     };
   }
@@ -3222,8 +3484,12 @@
     const isMcp = Boolean(opts.isMcp);
     const extracted = toolActionResource(opts.call, isMcp);
     const { action: ruleAction, actions, resource, resourceKind, name } = extracted;
-    const parentDenies = normalizePermissionRules(opts.parentRules, 1000).filter((r) => r.effect === "deny");
-    const combined = [...normalizePermissionRules(opts.rules, 1000), ...parentDenies];
+    // Parent restrictions (deny and ask) are inherited; parent allows are not.
+    const parentRestrictions = normalizePermissionRules(opts.parentRules, 1000).filter((r) => r.effect !== "allow");
+    const combined = [...normalizePermissionRules(opts.rules, 1000), ...parentRestrictions];
+    const mcpServer = str(opts.mcpServerId || opts.mcpServer || (opts.call && (opts.call.mcpServerId || opts.call.serverId)) || "", 128).replace(/[^A-Za-z0-9_.:-]/g, "-") || "unknown-server";
+    const secretNonce = extracted.secretArgs ? `:secret-${++secretApprovalNonce}-${Math.random().toString(36).slice(2,10)}` : "";
+    const mcpResource = `mcp:${mcpServer}:${name || resource}#${extracted.argsDigest}${secretNonce}`;
     const roots = normalizeWorkspaceRoots(opts.workspaceRoots, 200);
     const ledger = opts.ledger && typeof opts.ledger === "object" &&
       typeof opts.ledger.decide === "function" ? opts.ledger : null;
@@ -3240,22 +3506,41 @@
       }
     }
     const external = Boolean(externalPath);
-    const finish = (action, reason) => ({ action, reason, resource, ruleAction, external, name, resourceKind });
+    const approvalRequirements = () => {
+      const requirements = actions.map((candidate) => ({
+        action: candidate,
+        resource: candidate === "mcp" ? mcpResource : resource
+      }));
+      if (external) requirements.push({ action: "external_directory", resource: externalPath || resource });
+      return requirements;
+    };
+    const finish = (action, reason) => ({ action, reason, resource, ruleAction, external, name, resourceKind,
+      approvals: approvalRequirements(),
+      secret: Boolean(extracted.secretArgs || extracted.secretPaths.length), secretArgs: Boolean(extracted.secretArgs), highRisk: Boolean(extracted.highRisk) });
     if (mode === "plan") return finish("deny", "Plan mode is read-only; tools and side effects are disabled.");
-    const evaluations = actions.map((candidate) => ({
-      candidate,
-      resource: candidate === "mcp" ? (name || resource) : resource,
-      ...evaluatePermission(combined, candidate, candidate === "mcp" ? (name || resource) : resource, "ask")
-    }));
+    const evaluations = actions.map((candidate) => {
+      const bound = candidate === "mcp" ? mcpResource : resource;
+      const evaluated = evaluatePermission(combined, candidate, bound, "ask");
+      // A rule naming the MCP tool still denies/asks, but an allow rule
+      // only counts when it matches the server+args-bound resource.
+      if (candidate === "mcp" && !(evaluated.rule && evaluated.effect === "allow")) {
+        const byName = evaluatePermission(combined, candidate, name || resource, "ask");
+        if (byName.rule && byName.effect !== "allow") return { candidate, resource: bound, ...byName };
+      }
+      return { candidate, resource: bound, ...evaluated };
+    });
     const denyEval = evaluations.find((entry) => entry.effect === "deny" && entry.rule && entry.rule.effect === "deny");
     if (denyEval) return finish("deny", denyEval.reason);
+    if (extracted.secretArgs && !(resourceKind === "path" && isSecretResource(resource))) {
+      return finish("ask", "Secret-like tool arguments require explicit approval and are never auto-approved.");
+    }
     const secretEval = evaluations.find((entry) => entry.effect === "deny" && entry.secret);
     const exactAllowRule = (secretPath) => combined.some((rule) =>
       rule.effect === "allow" && rule.resource === secretPath &&
       (rule.action === "*" || actions.includes(rule.action) || rule.action === "external_directory"));
     const ledgerExactAllow = (secretPath) => Boolean(ledger && typeof ledger.savedRules === "function" &&
-      ledger.savedRules().some((rule) => rule.effect === "allow" && rule.resource === secretPath &&
-        (rule.action === "*" || actions.includes(rule.action) || rule.action === "external_directory")));
+      ledger.savedRules().some((rule) => rule.effect === "allow" && rule.exact === true && rule.resource === secretPath &&
+        (actions.includes(rule.action) || rule.action === "external_directory")));
     if (secretEval && !exactAllowRule(resource) && !ledgerExactAllow(resource) &&
         !(extracted.secretPaths.length &&
           extracted.secretPaths.every((secretPath) => exactAllowRule(secretPath) || ledgerExactAllow(secretPath)))) {
@@ -3263,10 +3548,13 @@
     }
     if (extracted.secretPaths.length && resourceKind !== "path") {
       const unapproved = extracted.secretPaths.filter((secretPath) =>
-        secretPath !== resource && !exactAllowRule(secretPath) && !ledgerExactAllow(secretPath));
+        !exactAllowRule(secretPath) && !ledgerExactAllow(secretPath));
       if (unapproved.length) {
         return finish("deny", "Secret-looking resource is protected by default.");
       }
+    }
+    if (extracted.secretArgs) {
+      return finish("ask", "Secret-like tool arguments require explicit approval and are never auto-approved.");
     }
     // External-directory effect is combined most-restrictively with the
     // tool's own effect; Full Access never overrides an external ask/deny.
@@ -3275,10 +3563,8 @@
       const decision = externalDirectoryDecision(externalPath, roots, combined);
       externalEffect = decision.effect; externalReason = decision.reason; externalBoundary = decision.boundary;
       if (externalEffect === "deny") return finish("deny", externalReason);
-      if (externalEffect === "ask" && ledger && typeof ledger.savedRules === "function") {
-        const saved = evaluatePermission(ledger.savedRules(), "external_directory", externalBoundary || externalPath, "ask");
-        const savedExact = evaluatePermission(ledger.savedRules(), "external_directory", externalPath, "ask");
-        if (saved.effect === "allow" || savedExact.effect === "allow") externalEffect = "allow";
+      if (externalEffect === "ask" && ledger && typeof ledger.hasSavedExact === "function") {
+        if (ledger.hasSavedExact("external_directory", externalPath)) externalEffect = "allow";
       }
     }
     const explicit = evaluations.filter((entry) => entry.rule);
@@ -3286,10 +3572,10 @@
     if (explicit.some((entry) => entry.effect === "ask")) {
       effect = "ask";
       reason = explicit.find((entry) => entry.effect === "ask").reason;
-    } else if (explicit.length && explicit.every((entry) => entry.effect === "allow")) {
+    } else if (evaluations.length && evaluations.every((entry) => entry.rule && entry.effect === "allow")) {
       effect = "allow";
-      reason = explicit[0].reason;
-    } else if (mode === "auto" && (extracted.readOnly || (ruleAction === "read" && !isMcp && !extracted.highRisk))) {
+      reason = evaluations[0].reason;
+    } else if (mode === "auto" && actions.length === 1 && actions[0] === "read" && !isMcp && !extracted.highRisk) {
       effect = "allow";
       reason = "Read-only tool auto-approved in Auto / Safe mode.";
     } else if (mode === "full" && !extracted.highRisk && !isMcp) {
@@ -3304,20 +3590,14 @@
     if (effect === "ask" && externalEffect !== "ask" && ledger) {
       // Saved approvals first; a one-time approval is consumed only when it
       // actually turns this decision into an allow.
-      if (typeof ledger.savedRules === "function") {
-        for (const entry of evaluations) {
-          const saved = evaluatePermission(ledger.savedRules(), entry.candidate, entry.resource, "ask");
-          if (saved.effect === "allow" && !(saved.secret && saved.rule && saved.rule.resource !== entry.resource)) {
-            effect = "allow"; reason = "Saved approval for this session."; break;
-          }
-        }
+      if (typeof ledger.hasSavedExact === "function") {
+        const allSaved = evaluations.every((entry) => ledger.hasSavedExact(entry.candidate, entry.resource));
+        if (allSaved) { effect = "allow"; reason = "Saved approval for this session."; }
       }
-      if (effect === "ask" && typeof ledger.consumeOnce === "function") {
-        for (const entry of evaluations) {
-          if (ledger.consumeOnce(entry.candidate, entry.resource)) {
-            effect = "allow"; reason = "One-time approval consumed."; break;
-          }
-        }
+      if (effect === "ask" && typeof ledger.consumeOnce === "function" && typeof ledger.hasOnce === "function" &&
+          evaluations.every((entry) => ledger.hasOnce(entry.candidate, entry.resource))) {
+        for (const entry of evaluations) ledger.consumeOnce(entry.candidate, entry.resource);
+        effect = "allow"; reason = "One-time approval consumed.";
       }
     }
     if (externalEffect === "ask") {
@@ -3399,7 +3679,7 @@
       if (clean.autoInvoke[id] === false && !explicit) return false;
       return true;
     });
-    const permissions = [...new Set(skills.flatMap((skill) => skill.manifest.permissions))].sort();
+    const permissions = [...new Set(skills.filter((skill) => clean.permissionPolicy[skill.manifest.id] !== "deny").flatMap((skill) => skill.manifest.permissions))].sort();
     return {
       intensity: profile.id, profile, reasoning, skillIds: skills.map((skill) => skill.manifest.id),
       permissions, permissionPolicy: Object.fromEntries(skills.map((skill) => [skill.manifest.id, clean.permissionPolicy[skill.manifest.id] || "ask"])),
@@ -3930,7 +4210,7 @@
   }
 
   return {
-    LIMITS, id, str, num, validHttpUrl, normalizeProvider, normalizeAgent, normalizeState,
+    LIMITS, id, str, num, validHttpUrl, isPrivateOrReservedHost, isMetadataHost, normalizeProvider, normalizeAgent, normalizeState,
     createSseParser, createNdjsonParser, streamEventDelta, mergeToolCallFragments,
     normalizeToolCalls, parseToolArguments, builtinToolDefinitions,
     defaultState, exportState, parseImport, tokens, searchMemories, chunkText, searchDocuments,
@@ -3955,7 +4235,7 @@
     normalizeQuotaSnapshot, quotaFromHeaders, usageBarModel, contextUsageModel,
     PERMISSION_EFFECTS, globMatch, normalizePermissionRule, normalizePermissionRules,
     normalizeWorkspaceRoots, normalizeCompactionMeta, normalizeToolOutputs, promptSlug,
-    evaluatePermission, ApprovalLedger, LoopGuard, isInsideRoots, externalDirectoryDecision,
+    evaluatePermission, ApprovalLedger, argsDigest, LoopGuard, isInsideRoots, externalDirectoryDecision,
     messageTokens, planCompaction, CompactionGate, applyCompaction, forkConversation,
     StagedRevert, planChildAgent, ChildReportQueue, mergeConfigLayers, resolveLayeredConfig,
     parseCommandArgs, expandCommandTemplate, truncateToolOutput, summariseDiagnostics,

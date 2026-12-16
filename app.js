@@ -82,8 +82,22 @@
   });
 
   let companionPairingCode = "";
+  // Transient phone-side pairing code: kept in memory across re-renders so
+  // "Request pairing" does not force retyping before "Check approval".
+  // Never persisted, exported, or saved to state.
+  let companionPhoneCode = "";
   let companionBridgeStatus = null;
   let companionEventsBound = false;
+  let companionApprovals = null;
+  function getCompanionApprovals() {
+    if (!companionApprovals && window.AgentForgePermission && window.AgentForgePermission.createCompanionApprovals) {
+      companionApprovals = window.AgentForgePermission.createCompanionApprovals({
+        makeId: () => Core.id("approval"),
+        publish: (list) => { state.companion.approvals = list; save(true); syncCompanionSnapshot(); }
+      });
+    }
+    return companionApprovals;
+  }
   /* Run-engine session state: approvals, child runs, staged reverts, and
      session config overrides are intentionally transient (never persisted). */
   let approvalLedger = null;
@@ -259,7 +273,7 @@
     while (root.children.length >= 4) root.firstElementChild.remove();
     const node = el("div", `toast ${type}`);
     node.append(el("span", "toast-icon", type === "success" ? "✓" : type === "error" ? "!" : "i"),
-      el("span", "toast-text", message));
+      el("span", "toast-text", Core.redactCodeSecrets(String(message || ""))));
     root.append(node);
     const timer = setTimeout(() => {
       toastTimers.delete(timer);
@@ -270,7 +284,7 @@
     toastTimers.add(timer);
   }
   function logActivity(type, message) {
-    state.activity.unshift({ id: Core.id("activity"), type, message: Core.str(message, 1000), createdAt: Date.now() });
+    state.activity.unshift({ id: Core.id("activity"), type, message: Core.redactCodeSecrets(Core.str(message, 1000)), createdAt: Date.now() });
     state.activity = state.activity.slice(0, Core.LIMITS.activity);
   }
   function atLimit(collection, limit, label) {
@@ -668,20 +682,14 @@
     return ["allow", "ask", "deny"].includes(text) ? text : "";
   }
   function normalizeRules(rules) {
-    const fromCore = typeof Core.normalizePermissionRules === "function"
-      ? coreTry(() => Core.normalizePermissionRules(Array.isArray(rules) ? rules : [])) : undefined;
-    const list = Array.isArray(fromCore) ? fromCore : (Array.isArray(rules) ? rules : []);
-    return list.map((rule) => {
-      if (!rule || typeof rule !== "object") return null;
-      const effect = effectOf(rule.effect || rule.action && ["allow", "ask", "deny"].includes(rule.action) ? rule.effect || rule.action : rule.effect);
-      if (!effect) return null;
-      return {
-        id: Core.str(rule.id, 80) || Core.id("rule"),
-        effect,
-        action: Core.str(rule.action && !["allow", "ask", "deny"].includes(rule.action) ? rule.action : rule.tool || rule.name || "*", 160) || "*",
-        resource: Core.str(rule.resource || rule.pattern || rule.path || "*", 400) || "*"
-      };
-    }).filter(Boolean).slice(0, 100);
+    if (window.AgentForgePermission && window.AgentForgePermission.normalizeRules) {
+      return window.AgentForgePermission.normalizeRules(rules, {
+        coreNormalize: typeof Core.normalizePermissionRules === "function"
+          ? (list, cap) => Core.normalizePermissionRules(list, cap) : null,
+        makeId: () => Core.id("rule"), str: Core.str
+      });
+    }
+    return [];
   }
   function globMatchUi(pattern, value) {
     if (typeof Core.globMatch === "function") {
@@ -805,50 +813,49 @@
       ? "Resource is outside your configured workspace roots, so approval is required."
       : "Resource is an absolute path and no workspace roots are configured in Settings, so approval is required." };
   }
-  function permissionDecision(call, agent, target, parentRules = []) {
+  function permissionDecision(call, agent, target, parentRules = [], modeCap = "") {
     ensureRunState();
     const connectionTool = window.AgentForgeConnectionsUI && window.AgentForgeConnectionsUI.toolInfo(call.name);
     if (connectionTool) {
-      const config = layeredConfig(agent); const mode = config.effective.permissionMode;
-      const action = `${connectionTool.service}.${connectionTool.access}`;
-      const resource = `${connectionTool.service}:${call.name}`;
-      if (mode === "plan") return { effect: "deny", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, secret: false, external: true, reason: "Plan mode is read-only; connection tools are disabled." };
-      if (connectionTool.access !== "read") return { effect: "ask", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, secret: false, external: true, reason: `${connectionTool.service} ${connectionTool.access} actions always require approval, including in Full Access mode.` };
-      if (mode === "ask") return { effect: "ask", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, secret: false, external: true, reason: "Ask mode requires approval for external connection reads." };
-      return { effect: "allow", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, secret: false, external: true, reason: "Read-only connection tool allowed by permission mode and connection policy." };
+      const config = layeredConfig(agent);
+      const mode = window.AgentForgePermission
+        ? window.AgentForgePermission.capMode(config.effective.permissionMode, modeCap)
+        : config.effective.permissionMode;
+      const secretArgs = Boolean(Core.toolActionResource(call).secretArgs);
+      const ruleSets = [...(config.effective.permissionRules || []), ...normalizeRules(parentRules)];
+      if (window.AgentForgePermission) {
+        return window.AgentForgePermission.connectionDecision({
+          connectionTool, callName: call.name, mode, secretArgs, ruleSets,
+          evaluate: (rules, candidate, candidateResource) =>
+            typeof Core.evaluatePermission === "function"
+              ? coreTry(() => Core.evaluatePermission(rules, candidate, candidateResource, "ask")) : null
+        });
+      }
+      return { effect: "deny", action: call.name, ruleAction: "connection", resource: call.name, mode,
+        reason: "Permission engine unavailable; tool call denied (fail-closed).", secret: true, external: true };
     }
     const { action, resource } = toolActionResource(call, target);
     const config = layeredConfig(agent);
-    const mode = config.effective.permissionMode;
+    const mode = window.AgentForgePermission ? window.AgentForgePermission.capMode(config.effective.permissionMode, modeCap) : config.effective.permissionMode;
     if (typeof Core.permissionDecisionForTool === "function") {
       const result = coreTry(() => Core.permissionDecisionForTool({
         call, mode, isMcp: Boolean(target),
+        mcpServerId: target && target.server ? (target.server.id || target.server.name || "") : "",
         rules: config.effective.permissionRules,
         parentRules: normalizeRules(parentRules),
         workspaceRoots: [...state.settings.workspaceRoots, ...((activeCodeProjectSafe() || {}).config?.workspaceRoots || [])],
         ledger: getApprovalLedger()
       }));
-      const effect = effectOf(result);
-      if (effect) {
-        const ruleAction = Core.str(result.ruleAction, 64) || action;
-        return { effect, action: `${ruleAction} · ${call.name}`, ruleAction,
-          resource: Core.str(result.resource, 512) || resource, mode,
-          reason: Core.str(result.reason, 600) || "Permission decision from configured rules.",
-          secret: isSecretResource(result.resource || resource, ruleAction),
-          external: Boolean(result.external) };
+      if (window.AgentForgePermission && window.AgentForgePermission.mapCoreDecision) {
+        const mapped = window.AgentForgePermission.mapCoreDecision(result, {
+          action, resource, callName: call.name, mode, str: Core.str,
+          secret: isSecretResource(result && result.resource || resource, action)
+        });
+        if (mapped) return mapped;
       }
     }
-    const secret = isSecretResource(resource, action);
-    const external = externalDecision(resource);
-    const rule = evaluateRules(config.effective.permissionRules, action, resource);
-    if (rule.effect === "deny") return { effect: "deny", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, reason: rule.reason, secret, external: external.external };
-    if (mode === "plan") return { effect: "deny", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, reason: "Plan mode is read-only; tools and side effects are disabled.", secret, external: external.external };
-    if (secret) return { effect: "ask", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, secret, external: external.external,
-      reason: "This looks like a secret or credential resource. Secrets always ask and are never auto-approved." };
-    if (external.effect === "ask") return { effect: "ask", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, secret, external: true, reason: external.reason };
-    if (rule.effect) return { effect: rule.effect, action: `${action} · ${call.name}`, ruleAction: action, resource, mode, reason: rule.reason, secret, external: external.external };
-    const base = Core.toolPermissionDecision(mode, call, Boolean(target));
-    return { effect: effectOf(base) || "ask", action: `${action} · ${call.name}`, ruleAction: action, resource, mode, reason: base.reason || "Approval required.", secret, external: external.external };
+    return { effect: "deny", action: `${action} · ${call.name}`, ruleAction: action, resource, mode,
+      reason: "Permission engine unavailable; tool call denied (fail-closed).", secret: true, external: true };
   }
   function getApprovalLedger() {
     if (approvalLedger) return approvalLedger;
@@ -865,30 +872,22 @@
     return approvalLedger;
   }
   function ledgerKey(decision) { return `${decision.action}\n${decision.resource}`; }
+  function approvalRequirements(decision) {
+    return window.AgentForgePermission
+      ? window.AgentForgePermission.approvalRequirements(decision) : [];
+  }
   function ledgerHas(decision) {
-    /* Saved session approvals are applied inside permissionDecisionForTool
-       through the ledger; this is only a fallback for the local path. */
-    const ledger = getApprovalLedger();
-    if (typeof ledger.savedRules === "function") {
-      const saved = coreTry(() => ledger.savedRules()) || [];
-      return evaluateRules(saved, decision.ruleAction || decision.action, decision.resource).effect === "allow";
-    }
-    return typeof ledger.has === "function" && ledger.has(ledgerKey(decision));
+    return window.AgentForgePermission
+      ? window.AgentForgePermission.ledgerHas(getApprovalLedger(), decision) : false;
   }
   function ledgerRemember(decision) {
-    const ledger = getApprovalLedger();
-    if (typeof ledger.approveAlways === "function") {
-      ledger.approveAlways(decision.ruleAction || decision.action, decision.resource);
-      if (decision.external) ledger.approveAlways("external_directory", decision.resource);
-      return;
+    if (window.AgentForgePermission) {
+      window.AgentForgePermission.ledgerRemember(getApprovalLedger(), decision);
     }
-    if (typeof ledger.remember === "function") ledger.remember(ledgerKey(decision));
   }
   function ledgerOnce(decision) {
-    const ledger = getApprovalLedger();
-    if (typeof ledger.approveOnce === "function") {
-      ledger.approveOnce(decision.ruleAction || decision.action, decision.resource);
-      if (typeof ledger.consumeOnce === "function") ledger.consumeOnce(decision.ruleAction || decision.action, decision.resource);
+    if (window.AgentForgePermission) {
+      window.AgentForgePermission.ledgerOnce(getApprovalLedger(), decision);
     }
   }
   function makeLoopGuard() {
@@ -1512,50 +1511,26 @@
     }
     return text;
   }
-  async function fetchAndRead(url, options, timeoutMs, externalSignal, maxBytes, asBlob = false) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error("Request timed out.")), timeoutMs);
-    const onAbort = () => controller.abort(externalSignal.reason);
-    if (externalSignal) {
-      if (externalSignal.aborted) controller.abort(externalSignal.reason);
-      else externalSignal.addEventListener("abort", onAbort, { once: true });
-    }
-    try {
-      const response = await fetch(url, { ...options, signal: controller.signal });
-      const quota = Core.quotaFromHeaders(provider, response.headers);
+  async function fetchAndRead(url, options, timeoutMs, externalSignal, maxBytes, asBlob = false, quotaProvider = null) {
+    if (!window.AgentForgeFetch) throw new Error("Fetch runtime unavailable.");
+    const runtime = window.AgentForgeFetch.createFetchAndRead({
+      validateRedirect: (nextUrl, fromUrl) => {
+        // Redirects are re-validated: metadata/private targets are refused
+        // unless the original user-configured URL was already private.
+        const fromPrivate = (() => {
+          try { return Core.isPrivateOrReservedHost(new URL(fromUrl).hostname); }
+          catch { return false; }
+        })();
+        return Core.validHttpUrl(nextUrl, fromPrivate);
+      }
+    });
+    return runtime(url, options, timeoutMs, externalSignal, maxBytes, asBlob, (response) => {
+      const quota = quotaProvider ? Core.quotaFromHeaders(quotaProvider, response.headers) : null;
       if (quota) {
         state.quotaSnapshots = [quota, ...(state.quotaSnapshots || []).filter((item) => item.providerId !== quota.providerId)].slice(0, 100);
         save();
       }
-      const declared = Number(response.headers.get("content-length")) || 0;
-      if (declared > maxBytes) { controller.abort(new Error("Response is too large.")); throw new Error("Response is too large."); }
-      if (!response.body || typeof response.body.getReader !== "function") {
-        if (asBlob) {
-          const blob = await response.blob();
-          if (blob.size > maxBytes) throw new Error("Response is too large.");
-          return { response, blob, text: "" };
-        }
-        const text = await response.text();
-        if (text.length > maxBytes) throw new Error("Response is too large.");
-        return { response, text, blob: null };
-      }
-      const reader = response.body.getReader();
-      const chunks = []; let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.length;
-        if (total > maxBytes) { await reader.cancel(); throw new Error("Response is too large."); }
-        chunks.push(value);
-      }
-      const bytes = new Uint8Array(total); let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-      if (asBlob) return { response, blob: new Blob([bytes], { type: response.headers.get("content-type") || "" }), text: "" };
-      return { response, text: new TextDecoder().decode(bytes), blob: null };
-    } finally {
-      clearTimeout(timer);
-      if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
-    }
+    });
   }
   /* Streaming provider call with byte/content caps and an idle timeout that
      resets on every chunk, so long answers are not killed by a total timer
@@ -1757,12 +1732,12 @@
       }
     }
   }
-  function approveToolCall(call, mcpByName, signal, agent = activeAgent(), parentRules = []) {
+  function approveToolCall(call, mcpByName, signal, agent = activeAgent(), parentRules = [], modeCap = "") {
     return new Promise((resolve) => {
       let settled = false;
       const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
       const target = mcpByName.get(call.name);
-      const decision = permissionDecision(call, agent, target, parentRules);
+      const decision = permissionDecision(call, agent, target, parentRules, modeCap);
       if (decision.effect === "allow") {
         logActivity("permission", `${decision.mode}: auto-approved ${decision.action} on ${decision.resource}. ${decision.reason}`);
         finish(true); return;
@@ -1771,13 +1746,23 @@
         logActivity("permission", `${decision.mode}: denied ${decision.action} on ${decision.resource}. ${decision.reason}`);
         toast(decision.reason, "info"); finish(false); return;
       }
-      if (ledgerHas(decision)) {
+      if (!decision.secret && ledgerHas(decision)) {
         logActivity("permission", `Session approval reused for ${decision.action} on ${decision.resource}.`);
         finish(true); return;
       }
       if (signal && signal.aborted) { finish(false); return; }
       let argsPreview = call.argumentsText || "{}";
-      try { argsPreview = JSON.stringify(Core.parseToolArguments(call.argumentsText), null, 2); } catch { /* Show raw bounded text. */ }
+      try {
+        const parsed = Core.parseToolArguments(call.argumentsText);
+        const scrub = (value, key = "", depth = 0) => {
+          if (depth > 8) return "[nested]";
+          if (/(api[_-]?key|access[_-]?token|refresh[_-]?token|auth|authorization|cookie|credential|password|passwd|private[_-]?key|secret|token)/i.test(key)) return "[redacted-secret]";
+          if (Array.isArray(value)) return value.slice(0, 50).map((item) => scrub(item, key, depth + 1));
+          if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).slice(0, 80).map(([k, v]) => [k, scrub(v, k, depth + 1)]));
+          return typeof value === "string" ? Core.redactCodeSecrets(value) : value;
+        };
+        argsPreview = JSON.stringify(scrub(parsed), null, 2);
+      } catch { argsPreview = "[unparseable arguments redacted]"; }
       argsPreview = Core.redactCodeSecrets(argsPreview.slice(0, 1500));
       const risk = Core.commandRisk(argsPreview);
       const riskLabel = decision.secret ? "high — secret or credential resource"
@@ -1801,11 +1786,14 @@
         el("p", "muted", "Arguments (secrets redacted):"),
         el("pre", "code approval-args", argsPreview),
         el("p", "muted small", decision.secret
-          ? "This is a secret-looking resource. \u201CAlways this session\u201D stores only this exact action and resource, never a broad secret pattern. The result is sent back to the provider as untrusted tool output."
+          ? "This is a secret-looking resource or secret-like arguments. It can only be approved once; session-wide approval is disabled. The result is sent back to the provider as untrusted tool output."
           : "\u201CAlways this session\u201D remembers only this exact action and resource until the app is closed. It is never saved to disk. The result is sent back to the provider as untrusted tool output."));
-      const onAbort = () => { closeModal(true); finish(false); };
+      let companionApprovalId = null;
+      const onAbort = () => { if (companionApprovalId && getCompanionApprovals()) getCompanionApprovals().cancel(companionApprovalId); closeModal(true); finish(false); };
       if (signal) signal.addEventListener("abort", onAbort, { once: true });
       const settle = (value, remember = false) => {
+        if (companionApprovalId && getCompanionApprovals()) getCompanionApprovals().cancel(companionApprovalId);
+        companionApprovalId = null;
         if (signal) signal.removeEventListener("abort", onAbort);
         if (value && remember && !decision.secret) {
           ledgerRemember(decision);
@@ -1819,12 +1807,15 @@
       row.append(
         button("Reject", "danger-button", () => settle(false)),
         button("Once", "secondary-button", () => settle(true)),
-        button("Always this session", "primary-button", () => settle(true, true))
+        ...(decision.secret ? [] : [button("Always this session", "primary-button", () => settle(true, true))])
       );
       content.append(row);
+      if (!decision.secret && getCompanionApprovals()) {
+        companionApprovalId = getCompanionApprovals().register(decision, settle);
+      }
       openModal("Approve tool call", content, {
         subtitle: target ? `MCP server "${target.server.name}", tool "${target.tool.name}"` : `Built-in tool "${call.name}"`,
-        onClose: () => { if (signal) signal.removeEventListener("abort", onAbort); finish(false); }
+        onClose: () => { if (companionApprovalId && getCompanionApprovals()) getCompanionApprovals().cancel(companionApprovalId); if (signal) signal.removeEventListener("abort", onAbort); finish(false); }
       });
     });
   }
@@ -2010,7 +2001,7 @@
             loopGuard.reset();
             logActivity("loop-guard", "User chose to continue after a repeated-tool pause.");
           }
-          const approved = await approveToolCall(call, toolset.mcpByName, runSignal, agent, options.parentRules || []);
+          const approved = await approveToolCall(call, toolset.mcpByName, runSignal, agent, options.parentRules || [], options.permissionModeCap || "");
           if (runSignal.aborted) throw runSignal.reason || new Error("Cancelled.");
           approvals.push({ call, approved });
         }
@@ -2339,7 +2330,7 @@
       if (instance && typeof instance === "object") { childReportQueue = instance; return childReportQueue; }
     }
     const items = [];
-    childReportQueue = { push: (item) => items.push(item), drain: () => items.splice(0, items.length) };
+    childReportQueue = { push: (item) => { items.push(item); if (items.length > 100) items.splice(0, items.length - 100); return items.length; }, drain: () => items.splice(0, items.length) };
     return childReportQueue;
   }
   function drainChildReports() {
@@ -2390,13 +2381,15 @@
     if (rule.effect === "deny") return { allowed: false, depth: depth + 1, reason: `A permission rule denies launching child agents. ${rule.reason}` };
     if (typeof Core.planChildAgent === "function") {
       const result = coreTry(() => Core.planChildAgent(
-        { depth, rules: parentRules, childAgentMaxDepth: maxDepth },
+        { depth, rules: parentRules, childAgentMaxDepth: maxDepth, permissionMode: parentMode },
         { agentId: childAgent && childAgent.id, description: Core.str(task, 300), prompt: task,
-          maxDepth, background, rules: normalizeRules(childAgent && childAgent.permissionRules) }));
+          maxDepth, background, permissionMode: childAgent ? effectivePermissionMode(childAgent) : parentMode,
+          rules: normalizeRules(childAgent && childAgent.permissionRules) }));
       if (result && typeof result === "object") {
         if (!result.ok) return { allowed: false, depth: depth + 1,
           reason: `${Core.str(result.reason, 400)} This chat is at depth ${depth}; the maximum child depth is ${maxDepth} (Settings \u2192 Permissions & workspace).` };
         return { allowed: true, depth: Number(result.child && result.child.depth) || depth + 1,
+          permissionMode: (result.child && result.child.permissionMode) || parentMode,
           childRules: normalizeRules(result.child && (result.child.permissionRules || result.child.rules)), reason: "" };
       }
     }
@@ -2430,7 +2423,7 @@
       let report;
       try {
         const reply = await runProvider(childAgent, childConversation, task, controller.signal, (status) => { run.status = status; },
-          { withTools: childAgent.useTools, parentRules: plan.childRules || [] });
+          { withTools: childAgent.useTools, parentRules: plan.childRules || [], permissionModeCap: plan.permissionMode || "" });
         childConversation.messages.push({ id: Core.id("message"), role: "assistant", content: reply, createdAt: Date.now(), status: "complete" });
         report = { parentConversationId: parentConversation.id, agentName: childAgent.name, status: "complete", text: reply };
       } catch (error) {
@@ -3076,10 +3069,10 @@
   }
   function companionSnapshot() {
     return {
-      desktopName: state.companion.desktopName, version: "1.0.0",
+      desktopName: state.companion.desktopName, version: "1.1.0",
       agents: state.agents.map((agent) => ({ id: agent.id, name: agent.name, role: agent.role })),
       tasks: state.tasks.slice(0, 100).map((task) => ({ id: task.id, title: task.title, status: task.status || "open" })),
-      approvals: state.companion.approvals.filter((item) => item.status === "pending").map((item) => ({ id: item.id, title: item.title, detail: item.detail, status: item.status }))
+      approvals: (getCompanionApprovals() ? getCompanionApprovals().list() : [])
     };
   }
   async function syncCompanionSnapshot() {
@@ -3104,9 +3097,9 @@
           toast(`File received from ${payload.source}: ${attachment.name}. It is ready in Chat attachments.`, "success");
         }
       } else if (type === "companion-approval") {
-        const approval = state.companion.approvals.find((item) => item.id === payload.id);
-        if (approval) approval.status = payload.approved ? "approved" : "declined";
-        toast(`Approval ${payload.approved ? "approved" : "declined"} from ${payload.source}.`, "success");
+        const resolved = getCompanionApprovals() && getCompanionApprovals().resolve(payload.id, payload.approved);
+        toast(resolved ? `Approval ${payload.approved ? "approved" : "declined"} from ${payload.source}.`
+          : "Companion approval was already settled on desktop.", resolved ? "success" : "info");
       }
       save(true); syncCompanionSnapshot();
       if (currentView === "companion" || currentView === "chat") render();
@@ -3245,15 +3238,17 @@
     phoneCard.append(el("h3", "", "Phone controller"), el("p", "muted", "Enter the desktop bridge URL and one-time code. The phone requests pairing; the desktop must approve. Heavy execution stays on desktop."));
     const deviceName = input(companion.deviceName, "text", "Phone name");
     const bridgeUrl = input(companion.bridgeUrl, "url", "http://192.168.1.20:47831");
-    const pairingCode = input("", "text", "8-character pairing code");
+    const pairingCode = input(companionPhoneCode, "text", "8-character pairing code");
     pairingCode.autocomplete = "one-time-code"; pairingCode.maxLength = 16;
+    pairingCode.addEventListener("input", () => { companionPhoneCode = pairingCode.value.trim().toUpperCase(); });
     phoneCard.append(field("Phone name", deviceName), field("Desktop bridge URL", bridgeUrl, "Private LAN HTTP or HTTPS only. Do not expose the bridge to the public internet."), field("Pairing code", pairingCode));
     const phoneActions = el("div", "row");
     phoneActions.append(button("Request pairing", "primary-button", async () => {
       companion.deviceName = deviceName.value.trim() || "Phone companion";
       companion.bridgeUrl = bridgeUrl.value.trim();
+      companionPhoneCode = pairingCode.value.trim().toUpperCase();
       try {
-        const data = await companionFetch("/v1/pairing/requests", { method: "POST", body: JSON.stringify({ deviceName: companion.deviceName, code: pairingCode.value.trim().toUpperCase(), scopes: companion.scopes }) });
+        const data = await companionFetch("/v1/pairing/requests", { method: "POST", body: JSON.stringify({ deviceName: companion.deviceName, code: companionPhoneCode, scopes: companion.scopes }) });
         companion.pairingRequestId = data.id;
         companion.status = "waiting-approval";
         companion.desktopName = data.desktopName || companion.desktopName;
@@ -3261,13 +3256,15 @@
       } catch (error) { companion.status = "unreachable"; save(true); render(); toast(error.message, "error"); }
     }), button("Check approval", "secondary-button", async () => {
       companion.bridgeUrl = bridgeUrl.value.trim();
+      companionPhoneCode = pairingCode.value.trim().toUpperCase() || companionPhoneCode;
       if (!companion.pairingRequestId) { toast("Request pairing first.", "error"); return; }
+      if (!companionPhoneCode) { toast("Enter the pairing code again to check approval.", "error"); return; }
       try {
         const data = await companionFetch(`/v1/pairing/requests/${encodeURIComponent(companion.pairingRequestId)}`, {
-          headers: { "x-agentforge-pairing-code": pairingCode.value.trim().toUpperCase() }
+          headers: { "x-agentforge-pairing-code": companionPhoneCode }
         });
         if (data.status === "paired" && data.token) {
-          companion.token = data.token; companion.status = "paired"; companion.pairedAt = Date.now(); companion.lastSeenAt = Date.now();
+          companion.token = data.token; companion.status = "paired"; companion.pairedAt = Date.now(); companion.lastSeenAt = Date.now(); companionPhoneCode = "";
           toast("Paired with desktop. Token is stored only on this device and excluded from exports.", "success");
         } else { companion.status = data.status === "waiting-approval" ? "waiting-approval" : data.status; toast(`Pairing status: ${Core.companionStatusLabel(companion.status)}`, "info"); }
         save(true); render();
@@ -3281,7 +3278,7 @@
         save(true); render(); toast("Desktop status refreshed.", "success");
       } catch (error) { companion.status = "unreachable"; save(true); render(); toast(error.message, "error"); }
     }), button("Disconnect / revoke here", "danger-button", () => {
-      companion.token = ""; companion.pairingRequestId = ""; companion.status = "revoked"; companion.remoteStatus = null;
+      companion.token = ""; companion.pairingRequestId = ""; companion.status = "revoked"; companion.remoteStatus = null; companionPhoneCode = "";
       save(true); render(); toast("Local companion token removed. Revoke on desktop too for full removal.", "success");
     }));
     phoneCard.append(phoneActions);
@@ -3964,7 +3961,7 @@
       const { response, text } = await fetchAndRead(`${provider.baseUrl}/images/generations`, {
         method: "POST", headers,
         body: JSON.stringify({ model: provider.imageModel, prompt: job.negativePrompt ? `${job.prompt}\nAvoid: ${job.negativePrompt}` : job.prompt, size: job.size, response_format: "b64_json" })
-      }, provider.timeoutMs, signal, Core.LIMITS.mediaBytes * 1.5);
+      }, provider.timeoutMs, signal, Core.LIMITS.mediaBytes * 1.5, false, provider);
       const data = parseProviderJsonText(response, text, "image");
       const item = data.data && data.data[0];
       if (!item) throw new Error("Image provider returned no image.");
@@ -3981,7 +3978,7 @@
       const { response, blob } = await fetchAndRead(`${provider.baseUrl}/audio/speech`, {
         method: "POST", headers,
         body: JSON.stringify({ model: provider.audioModel, voice: job.voice, input: job.prompt, response_format: job.format === "wav" ? "wav" : "mp3" })
-      }, provider.timeoutMs, signal, Core.LIMITS.mediaBytes, true);
+      }, provider.timeoutMs, signal, Core.LIMITS.mediaBytes, true, provider);
       if (!response.ok) throw new Error(`Audio provider returned HTTP ${response.status}.`);
       const mimeType = Core.validateMediaResponse("audio", blob.type || response.headers.get("content-type"), blob.size);
       return { ...baseAsset, url: await blobToDataUrl(blob), text: "", mimeType, model: provider.audioModel };
@@ -3990,7 +3987,7 @@
       const { response, text } = await fetchAndRead(`${provider.baseUrl}/videos/generations`, {
         method: "POST", headers,
         body: JSON.stringify({ model: provider.videoModel, prompt: job.prompt, negative_prompt: job.negativePrompt, aspect_ratio: job.aspect, duration: job.duration, size: job.size })
-      }, provider.timeoutMs, signal, 1024 * 1024);
+      }, provider.timeoutMs, signal, 1024 * 1024, false, provider);
       const data = parseProviderJsonText(response, text, "video");
       const item = data.data && data.data[0] || data;
       const url = item.url || item.video_url || item.output_url;
@@ -5883,8 +5880,8 @@
         save(true); toast("Backup exported. Secrets were excluded.", "success");
       }),
       button("Import backup", "secondary-button", importBackup),
-      button("Delete all local data", "danger-button", () => confirmAction("Delete all local data", "Delete agents, conversations, memory, knowledge, tasks, workflows, providers, MCP servers, media, prompts, skills, code projects, saved license status, and activity from this device? This cannot be undone.", "Delete all", () => {
-        resetWorkspace(Core.defaultState(), "All local data deleted.");
+      button("Delete all local data", "danger-button", () => confirmAction("Delete all local data", "Delete agents, conversations, memory, knowledge, tasks, workflows, providers, MCP servers, media, prompts, skills, code projects, saved license status, GitHub/Cloudflare connection credentials, browser history, and activity from this device? This cannot be undone.", "Delete all", () => {
+        resetWorkspace(Core.defaultState(), "All local data deleted.", { clearSecrets: true });
         toast("All local data deleted.", "success");
       }))
     );
@@ -5906,7 +5903,7 @@
     const timer = setTimeout(() => controller.abort(new Error("Model discovery timed out.")), 30000);
     try {
       toast(`Discovering models from ${provider.name}…`, "info");
-      const { response, text } = await fetchAndRead(request.url, { method: "GET", headers: request.headers }, 30000, controller.signal, 2 * 1024 * 1024);
+      const { response, text } = await fetchAndRead(request.url, { method: "GET", headers: request.headers }, 30000, controller.signal, 2 * 1024 * 1024, false, provider);
       let data = {};
       try { data = JSON.parse(text); } catch { throw new Error("Provider returned invalid model data."); }
       if (!response.ok) {
@@ -6165,7 +6162,7 @@
     if (childReportQueue && typeof childReportQueue.drain === "function") coreTry(() => childReportQueue.drain());
     compactionGate = null;
   }
-  function resetWorkspace(nextState, message) {
+  function resetWorkspace(nextState, message, options = {}) {
     workspaceEpoch++;
     cancelActiveRun();
     cancelMediaRun();
@@ -6180,15 +6177,51 @@
     seenMessageIds = new Set();
     while (modalStack.length) closeModal(true, true);
     state = nextState;
-    try {
-      localStorage.removeItem(DRAFT_KEY);
+    // Every cleanup step is isolated: one failing store must never skip
+    // connection-secret, browser, control, or ports cleanup.
+    const cleanupFailures = [];
+    const step = (label, fn) => {
+      try { const result = fn(); if (result && typeof result.catch === "function") result.catch(() => cleanupFailures.push(label)); }
+      catch { cleanupFailures.push(label); }
+    };
+    step("draft", () => localStorage.removeItem(DRAFT_KEY));
+    step("draft-keys", () => {
       const draftKeys = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key && key.startsWith("agentforge.prompt-draft.")) draftKeys.push(key);
+        if (key && (key.startsWith("agentforge.prompt-draft.") || (options.clearSecrets && key.startsWith("agentforge.corrupt.")))) draftKeys.push(key);
       }
       for (const key of draftKeys) localStorage.removeItem(key);
-    } catch { /* Ignore unavailable storage. */ }
+    });
+    if (options.clearSecrets) {
+      step("connections", () => {
+        if (window.AgentForgeConnectionsUI && typeof window.AgentForgeConnectionsUI.resetAll === "function") window.AgentForgeConnectionsUI.resetAll();
+      });
+      step("connection-storage", () => {
+        for (const key of ["agentforge.connections.v1", "agentforge.connections.audit.v1", "agentforge.browser.v1", "agentforge.layout.v1"]) localStorage.removeItem(key);
+      });
+      step("session-storage", () => {
+        for (const key of ["agentforge.connections.session.v1", "agentforge.cloudflare.oauth"]) sessionStorage.removeItem(key);
+      });
+      step("browser", () => {
+        if (window.AgentForgeBrowser && typeof window.AgentForgeBrowser.resetAll === "function") window.AgentForgeBrowser.resetAll();
+        else if (window.AgentForgeBrowser && typeof window.AgentForgeBrowser.close === "function") window.AgentForgeBrowser.close();
+      });
+      step("control", () => {
+        if (window.AgentForgeControl && typeof window.AgentForgeControl.emergencyStop === "function") window.AgentForgeControl.emergencyStop();
+      });
+      step("ports", () => {
+        const ports = window.agentForgeDesktop && window.agentForgeDesktop.ports;
+        if (ports && typeof ports.killSwitch === "function") return ports.killSwitch();
+      });
+      step("approval-ledger", () => {
+        if (approvalLedger && typeof approvalLedger.clear === "function") approvalLedger.clear();
+      });
+    }
+    if (cleanupFailures.length) {
+      logActivity("data", `Cleanup incomplete for: ${cleanupFailures.join(", ")}.`);
+      toast(`Some local cleanup failed (${cleanupFailures.join(", ")}). Restart AgentForge and delete again.`, "error");
+    }
     logActivity("data", message);
     save(true);
     syncMediaStore();
