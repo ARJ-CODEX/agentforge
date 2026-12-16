@@ -43,3 +43,9 @@ Prompt storage is local and works offline. Generation still uses configured APIs
 ## Testing
 
 Tests cover hostile stored/imported data, secret exclusion, URL policy, calculator safety, memory and document search, SSE parsing, MCP JSON and SSE responses, MCP cancellation, media capability states, hostile media URLs, media response validation, large galleries, desktop security settings, workflow files, icon declarations, and bundle size.
+
+## User guide and distinct experience
+
+- Keep the complete guide both in GitHub (`GUIDE.md`) and inside the app.
+- Give each app a distinct menu/animation character when needed so apps do not feel repetitive.
+- Record approved rules and lessons learned, then reuse them in later apps.
