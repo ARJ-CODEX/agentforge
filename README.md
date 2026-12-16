@@ -91,3 +91,5 @@ node --test tests/*.test.mjs
 Proprietary A.R.J License. All rights reserved. See `LICENSE`.
 
 A.R.J
+
+**Topics:** `ai-agent`, `mcp`, `coding-agent`, `prompt-library`, `local-ai`, `ollama`, `android`, `windows`, `pwa`, `productivity`
