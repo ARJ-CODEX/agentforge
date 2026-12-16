@@ -1,0 +1,81 @@
+# AgentForge
+
+AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, and PWA use. It combines specialist agents, persistent memory, a local knowledge base, tasks, workflows, built-in tools, remote MCP tools, and a Create studio for image, video, audio, and written content generation.
+
+## Features
+
+- Multiple specialist agents with separate instructions and provider settings
+- Demo / Connection Test provider, clearly labeled and never presented as real AI
+- Complete prompt library with favorites, tags, categories, variables, templates, history, import, and export
+- OpenAI-compatible API providers
+- Ollama local and private-network providers
+- Persistent local memory with tags and pinning
+- Local document knowledge base with passage search
+- Conversations with cancellation and local history
+- Tasks and repeatable multi-step workflows
+- Safe built-in calculator, date/time, text tools, and quick memory
+- Remote MCP client over Streamable HTTP with tool discovery, approval, timeouts, and cancellation
+- Create studio with prompt templates, negative prompts, size, aspect ratio, duration, voice, and format controls
+- Media job queue with progress, cancellation, retry, history, gallery, preview/playback, metadata, and download/export
+- Import, export, backup, activity log, and usage estimates
+- Clear menus, Back and Close controls, Escape handling, and browser history navigation
+- Unsaved-change confirmation only when information could be lost
+- No external JavaScript dependencies or CDN assets
+
+## Create studio
+
+Image generation uses an OpenAI-compatible `/images/generations` endpoint. Speech generation uses `/audio/speech`. Written content uses the configured text provider. Video generation uses a provider-compatible `/videos/generations` endpoint that returns a downloadable MP4 or WebM URL; provider-specific asynchronous polling APIs are not silently assumed.
+
+The Demo / Connection Test provider creates clearly labeled local test media only: an SVG placeholder for image/video jobs, a short WAV test tone for audio, and a labeled content draft. It does not present placeholder output as AI-generated media.
+
+Remote media URLs, MIME types, and sizes are validated before storage. Generated media is capped at 8 MB per asset, with bounded job and gallery history.
+
+## MCP
+
+AgentForge supports remote MCP servers over Streamable HTTP, including JSON and SSE responses, session headers, authorization headers, `initialize`, `tools/list`, and `tools/call`.
+
+Desktop MCP servers that use local `stdio` cannot run directly inside Android or a browser sandbox. Those servers require a separate bridge that exposes them through Streamable HTTP.
+
+## Platforms
+
+### Web and PWA
+
+Serve the repository root with any static HTTPS server. The service worker enables offline use after the first successful load.
+
+### Android
+
+The `mobile` directory contains Capacitor configuration. The GitHub Actions Android workflow creates and syncs the Android project, then builds a debug APK. A signed release APK requires the owner's stable keystore and repository secrets; no signing secret is included or invented.
+
+### Windows
+
+The `desktop` directory contains a secure Electron shell and electron-builder configuration for an NSIS installer and portable x64 executable. The GitHub Actions Windows workflow builds both on `windows-latest`.
+
+Windows builds are unsigned unless the owner supplies a code-signing certificate through a secure release process. Unsigned executables may trigger operating-system warnings.
+
+## Privacy and security
+
+- Workspace data is stored locally by default.
+- API keys and MCP authorization headers are stored in the local browser/app profile and excluded from exports.
+- Anyone with access to the unlocked device profile may be able to read stored keys. Use restricted keys.
+- Public provider and MCP URLs must use HTTPS. Plain HTTP is accepted only for localhost or private-network addresses.
+- Stored, imported, provider, and MCP data is validated and rendered without HTML injection.
+- In-flight AI, MCP, workflow, and media jobs can be cancelled. Closing the app aborts active work and clears timers and object URLs.
+- Electron uses context isolation, sandboxing, disabled Node integration, navigation restrictions, and child-process cleanup.
+
+## Optimization and lifecycle
+
+AgentForge has no runtime framework or CDN dependency. Search input is debounced, large lists are paginated, storage writes are debounced, activity and history are capped, and there is no background polling. Only one chat/workflow/MCP run and one media job run at a time, preventing duplicate work and orphaned tasks.
+
+## Development
+
+Run the automated tests:
+
+```bash
+node --test tests/*.test.mjs
+```
+
+## License
+
+Proprietary A.R.J License. All rights reserved. See `LICENSE`.
+
+A.R.J

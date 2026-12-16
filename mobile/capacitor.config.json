@@ -1,0 +1,12 @@
+{
+  "appId": "com.arj.agentforge",
+  "appName": "AgentForge",
+  "webDir": "..",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "name": "agentforge-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AgentForge Windows desktop shell by A.R.J.",
+  "main": "main.js",
+  "author": "A.R.J",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.arj.agentforge",
+    "productName": "AgentForge",
+    "asar": true,
+    "directories": { "output": "dist" },
+    "files": [
+      "main.js",
+      "../index.html",
+      "../style.css",
+      "../core.js",
+      "../app.js",
+      "../manifest.webmanifest",
+      "../sw.js",
+      "../icon.svg",
+      "../icon-192.png",
+      "../icon-512.png",
+      "../icon-maskable-512.png",
+      "../apple-touch-icon.png",
+      "../favicon.ico",
+      "../LICENSE"
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "../icon-512.png",
+      "artifactName": "AgentForge-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
