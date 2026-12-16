@@ -9,6 +9,7 @@
     ["memory", "Memory", "Persistent local memory", "◈"],
     ["knowledge", "Knowledge", "Documents and local search", "▤"],
     ["tasks", "Tasks", "Tasks and multi-step workflows", "✓"],
+    ["code", "Code Studio", "Projects, editor, AI review, and command planning", "</>"],
     ["create", "Create", "Image, video, audio, and content studio", "✧"],
     ["prompts", "Prompts", "Saved prompt library and templates", "▣"],
     ["tools", "Tools & MCP", "Built-in tools and remote MCP servers", "⚙"],
@@ -29,6 +30,11 @@
   let saveTimer = 0;
   let toastTimers = new Set();
   let disposed = false;
+  let codeUi = { panel: "editor", treeLimit: 200, filter: "", search: "", replacement: "", regex: false, caseSensitive: false,
+    aiPrompt: "", aiOutput: "", aiAction: "explain", contextMode: "active", proposal: null, undoStack: [], redoStack: [],
+    commandGoal: "", commandText: "", mcpServerId: "", mcpToolName: "", mcpArgs: "{}", collapsedFolders: new Set() };
+  let codeTimer = 0;
+  let codeRun = null;
 
   function loadState() {
     try {
@@ -134,8 +140,16 @@
       nav.append(node);
     }
   }
-  function navigate(view, push = true) {
+  function navigate(view, push = true, force = false) {
     if (!VIEWS.some(([name]) => name === view)) view = "chat";
+    if (!force && currentView === "code" && view !== "code" && codeDirtyFiles().length) {
+      showChoice("Unsaved code changes", "Save code drafts before leaving Code Studio, discard them, or stay and keep editing.", [
+        ["Stay", "primary-button", () => {}],
+        ["Discard drafts", "danger-button", () => { discardCodeDrafts(); navigate(view, push, true); }],
+        ["Save & leave", "secondary-button", () => { saveAllCodeFiles(); navigate(view, push, true); }]
+      ]);
+      return;
+    }
     currentView = view;
     if (push && viewHistory[viewHistory.length - 1] !== view) {
       viewHistory.push(view);
@@ -146,6 +160,15 @@
   }
   function goBack() {
     if (modalCleanup) { modalCleanup.requestClose(); return; }
+    if (currentView === "code" && codeDirtyFiles().length) {
+      const target = viewHistory.length > 1 ? viewHistory[viewHistory.length - 2] : "chat";
+      showChoice("Unsaved code changes", "Save code drafts before going back, discard them, or stay and keep editing.", [
+        ["Stay", "primary-button", () => {}],
+        ["Discard drafts", "danger-button", () => { discardCodeDrafts(); navigate(target, false, true); }],
+        ["Save & go back", "secondary-button", () => { saveAllCodeFiles(); navigate(target, false, true); }]
+      ]);
+      return;
+    }
     if (viewHistory.length > 1) {
       viewHistory.pop();
       currentView = viewHistory[viewHistory.length - 1];
@@ -313,7 +336,8 @@
     renderNav();
     const main = $("#main");
     main.replaceChildren();
-    const views = { chat: renderChat, agents: renderAgents, memory: renderMemory, knowledge: renderKnowledge, tasks: renderTasks, create: renderCreate, prompts: renderPrompts, tools: renderTools, activity: renderActivity, settings: renderSettings };
+    main.classList.toggle("code-main", currentView === "code");
+    const views = { chat: renderChat, agents: renderAgents, memory: renderMemory, knowledge: renderKnowledge, tasks: renderTasks, code: renderCodeStudio, create: renderCreate, prompts: renderPrompts, tools: renderTools, activity: renderActivity, settings: renderSettings };
     views[currentView](main);
   }
 
@@ -344,8 +368,9 @@
       if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
     }
   }
-  async function runProvider(agent, conversation, prompt, signal, onStatus) {
+  async function runProviderMessages(agent, messages, signal, onStatus, systemOverride = "") {
     const provider = providerFor(agent);
+    const prompt = messages.length ? messages[messages.length - 1].content : "";
     const context = contextFor(agent, prompt);
     if (provider.type === "demo") {
       onStatus("Working offline…");
@@ -356,9 +381,9 @@
       return Core.demoReply(prompt, context);
     }
     if (!provider.baseUrl) throw new Error("Provider URL is missing or unsafe. Use HTTPS, or HTTP on localhost/private network.");
-    const messages = [
-      { role: "system", content: systemPrompt(agent, context) },
-      ...conversation.messages.slice(-30).map((m) => ({ role: m.role === "tool" ? "assistant" : m.role, content: m.content }))
+    messages = [
+      { role: "system", content: systemOverride || systemPrompt(agent, context) },
+      ...messages.slice(-30)
     ];
     onStatus(`Contacting ${provider.name}…`);
     let response;
@@ -385,6 +410,9 @@
       : data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
     if (typeof content !== "string" || !content.trim()) throw new Error("Provider returned an empty response.");
     return Core.str(content, Core.LIMITS.text);
+  }
+  async function runProvider(agent, conversation, prompt, signal, onStatus) {
+    return runProviderMessages(agent, conversation.messages.slice(-30).map((m) => ({ role: m.role === "tool" ? "assistant" : m.role, content: m.content })), signal, onStatus);
   }
   function renderChat(main) {
     const layout = el("div", "chat-layout");
@@ -1375,6 +1403,720 @@
     picker.click();
   }
 
+  /* Code Studio */
+  function activeCodeProject() {
+    let project = state.codeProjects.find((item) => item.id === state.settings.activeCodeProjectId) || state.codeProjects[0];
+    if (!project) { project = Core.codeProjectTemplate("web"); state.codeProjects = [project]; }
+    state.settings.activeCodeProjectId = project.id;
+    return project;
+  }
+  function activeCodeFile(project = activeCodeProject()) {
+    return project.files.find((file) => file.id === project.activeFileId) || project.files[0] || null;
+  }
+  function codeDirtyFiles(project = activeCodeProject()) {
+    return project ? project.files.filter((file) => file.draft !== file.content) : [];
+  }
+  function saveAllCodeFiles() {
+    const project = activeCodeProject();
+    for (const file of project.files) { file.content = file.draft; file.updatedAt = Date.now(); }
+    project.updatedAt = Date.now(); save(true);
+  }
+  function discardCodeDrafts() {
+    const project = activeCodeProject();
+    for (const file of project.files) file.draft = file.content;
+    codeUi.proposal = null; save(true);
+  }
+  function codeCheckpoint(label) {
+    const project = activeCodeProject();
+    project.checkpoints.unshift({ id: Core.id("checkpoint"), label: Core.str(label, 200, "Checkpoint"),
+      createdAt: Date.now(), files: project.files.filter((f) => !Core.isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: f.draft })) });
+    project.checkpoints = project.checkpoints.slice(0, Core.LIMITS.codeCheckpoints);
+  }
+  function codeLog(kind, message) {
+    const project = activeCodeProject();
+    project.log.unshift({ id: Core.id("code-log"), kind, message: Core.str(message, 20000), createdAt: Date.now() });
+    project.log = project.log.slice(0, Core.LIMITS.codeLog);
+  }
+  function openCodeFile(fileId, panel = "editor") {
+    const project = activeCodeProject();
+    if (!project.files.some((file) => file.id === fileId)) return;
+    if (!project.openFileIds.includes(fileId)) project.openFileIds.push(fileId);
+    project.openFileIds = project.openFileIds.slice(-Core.LIMITS.codeOpenTabs);
+    project.activeFileId = fileId; codeUi.panel = panel; save(); render();
+  }
+  function closeCodeTab(fileId) {
+    const project = activeCodeProject(); const file = project.files.find((item) => item.id === fileId);
+    const close = () => {
+      project.openFileIds = project.openFileIds.filter((id) => id !== fileId);
+      if (project.activeFileId === fileId) project.activeFileId = project.openFileIds[project.openFileIds.length - 1] || (project.files[0] && project.files[0].id) || "";
+      save(true); render();
+    };
+    if (file && file.draft !== file.content) {
+      showChoice("Unsaved file", `${file.path} has unsaved changes.`, [
+        ["Stay", "primary-button", () => {}],
+        ["Discard & close", "danger-button", () => { file.draft = file.content; close(); }],
+        ["Save & close", "secondary-button", () => { file.content = file.draft; close(); }]
+      ]);
+    } else close();
+  }
+  function quickOpenCodeFile() {
+    const project = activeCodeProject(); const content = el("div");
+    const search = input("", "search", "Type a file path"); search.setAttribute("aria-label", "Quick open file");
+    const list = el("div", "code-quick-list");
+    const draw = () => {
+      list.replaceChildren();
+      const query = search.value.toLowerCase();
+      for (const file of project.files.filter((item) => item.path.toLowerCase().includes(query)).slice(0, 100)) {
+        list.append(button(file.path, "list-item", () => { closeModal(true); openCodeFile(file.id); }));
+      }
+      if (!list.children.length) list.append(el("p", "muted", "No matching files."));
+    };
+    search.addEventListener("input", draw); content.append(search, list); draw();
+    openModal("Quick open", content, { subtitle: "Ctrl/Cmd+P" });
+  }
+  function codeProjectModal(existing = null) {
+    const content = el("div");
+    const name = input(existing ? existing.name : "", "text", "Project name");
+    const description = textarea(existing ? existing.description : "", "Short factual description");
+    const template = select([["web","Web app"],["node","Node service"],["python","Python tool"],["blank","Blank project"]], "web");
+    content.append(field("Name", name), field("Description", description));
+    if (!existing) content.append(field("Template", template));
+    const snapshot = () => JSON.stringify([name.value, description.value, template.value]); const initial = snapshot();
+    const row = el("div", "row");
+    row.append(button("Cancel", "secondary-button", () => closeModal()), button(existing ? "Save project" : "Create project", "primary-button", () => {
+      if (!name.value.trim()) { toast("Project name is required.", "error"); return; }
+      if (existing) { existing.name = name.value.trim().slice(0,120); existing.description = description.value.slice(0,1000); existing.updatedAt = Date.now(); }
+      else {
+        if (state.codeProjects.length >= Core.LIMITS.codeProjects) { toast("Project limit reached. Export and delete an old project first.", "error"); return; }
+        const project = Core.codeProjectTemplate(template.value);
+        project.name = name.value.trim().slice(0,120); project.description = description.value.slice(0,1000);
+        state.codeProjects.unshift(project); state.settings.activeCodeProjectId = project.id;
+      }
+      save(true); closeModal(true); render(); toast("Project saved.", "success");
+    }));
+    content.append(row);
+    openModal(existing ? "Edit project" : "New code project", content, { isDirty: () => snapshot() !== initial });
+  }
+  function codeFileModal(existing = null, duplicate = false) {
+    const project = activeCodeProject(); const content = el("div");
+    const path = input(existing ? (duplicate ? existing.path.replace(/(\.[^.]+)?$/, "-copy$1") : existing.path) : "src/new-file.js", "text", "src/example.js");
+    const initialContent = textarea(existing && duplicate ? existing.draft : "", "Initial file content (optional)");
+    content.append(field("Path", path, "Use a relative text-file path. Parent traversal and secret files are rejected."), field("Content", initialContent));
+    const snapshot = () => JSON.stringify([path.value, initialContent.value]); const initial = snapshot();
+    const row = el("div", "row");
+    row.append(button("Cancel", "secondary-button", () => closeModal()), button(existing && !duplicate ? "Rename file" : "Create file", "primary-button", () => {
+      const cleanPath = Core.normalizeCodePath(path.value);
+      if (!cleanPath || !Core.isCodeTextPath(cleanPath)) { toast("Enter a supported relative text-file path.", "error"); return; }
+      if (Core.isSecretCodePath(cleanPath)) { toast("Secret files cannot be created or imported into Code Studio.", "error"); return; }
+      if (project.files.some((file) => file.path.toLowerCase() === cleanPath.toLowerCase() && (!existing || duplicate || file.id !== existing.id))) { toast("A file with that path already exists.", "error"); return; }
+      codeCheckpoint(existing && !duplicate ? `Before renaming ${existing.path}` : `Before creating ${cleanPath}`);
+      if (existing && !duplicate) { existing.path = cleanPath; existing.language = Core.codeLanguage(cleanPath); }
+      else {
+        const file = Core.normalizeCodeFile({ path: cleanPath, content: initialContent.value, draft: initialContent.value });
+        project.files.push(file); project.files.sort((a,b) => a.path.localeCompare(b.path));
+        project.activeFileId = file.id; if (!project.openFileIds.includes(file.id)) project.openFileIds.push(file.id);
+      }
+      project.updatedAt = Date.now(); save(true); closeModal(true); render(); toast("File saved.", "success");
+    }));
+    content.append(row);
+    openModal(existing && !duplicate ? "Rename file" : duplicate ? "Duplicate file" : "New file", content, { isDirty: () => snapshot() !== initial });
+  }
+  function downloadBlob(filename, blob) {
+    const url = URL.createObjectURL(blob); const anchor = el("a");
+    anchor.href = url; anchor.download = filename.replace(/[^\w.-]+/g, "-").slice(0,120) || "agentforge-project.zip";
+    document.body.append(anchor); anchor.click(); anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  function addImportedCodeProject(project) {
+    if (state.codeProjects.length >= Core.LIMITS.codeProjects) throw new Error("Project limit reached. Export and delete an old project first.");
+    state.codeProjects.unshift(project); state.settings.activeCodeProjectId = project.id;
+    logActivity("code", `Imported code project ${project.name} with ${project.files.length} files.`);
+    save(true); codeUi.panel = "editor"; render(); toast(`Imported ${project.files.length} files.`, "success");
+  }
+  function importCodeFiles() {
+    const picker = input("", "file"); picker.multiple = true;
+    picker.accept = ".js,.mjs,.ts,.tsx,.jsx,.json,.html,.css,.md,.txt,.py,.java,.kt,.c,.cpp,.cs,.go,.rs,.php,.rb,.swift,.sh,.yml,.yaml,.toml,.xml,.sql,.vue,.svelte";
+    picker.addEventListener("change", async () => {
+      const files = [...(picker.files || [])].slice(0, Core.LIMITS.codeFilesPerProject); if (!files.length) return;
+      try {
+        const imported = [];
+        for (const file of files) {
+          const path = Core.normalizeCodePath(file.webkitRelativePath || file.name);
+          if (!path || !Core.isCodeTextPath(path) || Core.isSecretCodePath(path) || file.size > Core.LIMITS.codeFileChars) continue;
+          const text = await file.text(); if (text.includes("\0")) continue;
+          imported.push({ path, content: text, draft: text });
+        }
+        const project = Core.normalizeCodeProject({ name: "Imported Files", source: "import", files: imported });
+        if (!project || !project.files.length) throw new Error("No supported text files were found.");
+        addImportedCodeProject(project);
+      } catch (error) { toast(error.message, "error"); }
+    });
+    picker.click();
+  }
+  function importCodeBundle() {
+    const picker = input("", "file"); picker.accept = ".json,.zip,application/json,application/zip";
+    picker.addEventListener("change", async () => {
+      const file = picker.files && picker.files[0]; if (!file) return;
+      if (file.size > Core.LIMITS.importBytes) { toast("Project import is too large.", "error"); return; }
+      try {
+        const project = file.name.toLowerCase().endsWith(".zip")
+          ? await Core.parseZipProject(await file.arrayBuffer(), file.name.replace(/\.zip$/i, ""))
+          : Core.parseCodeProjectImport(await file.text());
+        addImportedCodeProject(project);
+      } catch (error) { toast(error.message, "error"); }
+    });
+    picker.click();
+  }
+  function githubImportModal() {
+    const content = el("div");
+    const url = input("", "url", "https://github.com/owner/repository");
+    const status = el("p", "muted", "Public repositories only. Import is read-only, text files only, secret paths excluded, and size-capped.");
+    content.append(field("Public GitHub repository URL", url), status);
+    const row = el("div", "row");
+    row.append(button("Cancel", "secondary-button", () => { if (codeRun) codeRun.controller.abort(); closeModal(); }),
+      button("Import repository", "primary-button", async () => {
+        if (codeRun) { toast("Another code operation is already running.", "error"); return; }
+        let parsed; try { parsed = Core.parseGitHubRepoUrl(url.value.trim()); } catch (error) { toast(error.message, "error"); return; }
+        const controller = new AbortController(); codeRun = { controller, kind: "github-import" };
+        status.textContent = "Reading repository tree…";
+        try {
+          const treeResponse = await fetchWithTimeout(parsed.apiTreeUrl, { headers: { Accept: "application/vnd.github+json" } }, 60000, controller.signal);
+          const treeText = await treeResponse.text();
+          if (treeText.length > 8 * 1024 * 1024) throw new Error("Repository tree is too large.");
+          let treeData; try { treeData = JSON.parse(treeText); } catch { throw new Error("GitHub returned invalid JSON."); }
+          if (!treeResponse.ok) throw new Error(Core.str(treeData.message, 500, `GitHub returned HTTP ${treeResponse.status}.`));
+          if (treeData.truncated) status.textContent = "Repository tree was truncated by GitHub; importing the safe subset returned.";
+          const selected = Core.selectGitHubTree(treeData.tree, parsed.path);
+          if (!selected.length) throw new Error("No supported text files were found within the safety limits.");
+          const files = [];
+          for (let index = 0; index < selected.length; index++) {
+            const item = selected[index];
+            status.textContent = `Importing ${index + 1} of ${selected.length}: ${item.path}`;
+            const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${parsed.branch.split("/").map(encodeURIComponent).join("/")}/${item.sourcePath.split("/").map(encodeURIComponent).join("/")}`;
+            const response = await fetchWithTimeout(rawUrl, {}, 30000, controller.signal);
+            if (!response.ok) continue;
+            const text = await response.text();
+            if (text.length > Core.LIMITS.codeFileChars || text.includes("\0")) continue;
+            files.push({ path: item.path, content: text, draft: text });
+          }
+          const project = Core.normalizeCodeProject({ name: parsed.repo, description: `Imported read-only from ${parsed.owner}/${parsed.repo}.`,
+            source: "github", sourceUrl: `https://github.com/${parsed.owner}/${parsed.repo}`, files });
+          if (!project || !project.files.length) throw new Error("Repository files could not be imported.");
+          closeModal(true); addImportedCodeProject(project);
+        } catch (error) {
+          status.textContent = controller.signal.aborted ? "Import cancelled." : `Import failed: ${error.message}`;
+          toast(status.textContent, "error");
+        } finally { codeRun = null; }
+      }));
+    content.append(row);
+    openModal("Import from GitHub", content, { subtitle: "Read-only public repository import" });
+  }
+  function syntaxPreview(file) {
+    const pre = el("pre", "code-syntax"); pre.setAttribute("aria-label", `Syntax preview for ${file.path}`);
+    const source = file.draft.slice(0, 200000);
+    const pattern = /(\/\/.*$|#.*$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(const|let|var|function|return|if|else|for|while|class|import|from|export|async|await|new|def|public|private|static|void|int|fn|func|package|using|try|catch|throw)\b|\b(\d+(?:\.\d+)?)\b/gm;
+    let last = 0; let match; let count = 0;
+    while ((match = pattern.exec(source)) && count++ < 5000) {
+      if (match.index > last) pre.append(document.createTextNode(source.slice(last, match.index)));
+      const kind = match[1] ? "comment" : match[2] ? "string" : match[3] ? "keyword" : "number";
+      pre.append(el("span", `syntax-${kind}`, match[0])); last = match.index + match[0].length;
+    }
+    pre.append(document.createTextNode(source.slice(last)));
+    if (file.draft.length > source.length) pre.append(el("span", "syntax-comment", "\n… preview truncated for performance …"));
+    return pre;
+  }
+  function renderCodeTree(container, project) {
+    const filter = input(codeUi.filter, "search", "Filter files"); filter.setAttribute("aria-label", "Filter project files");
+    let timer = 0;
+    filter.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { codeUi.filter = filter.value; codeUi.treeLimit = 200; render(); const next = $("[data-code-filter]"); if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); } }, 120); });
+    filter.dataset.codeFilter = "true"; container.append(filter);
+    const query = codeUi.filter.toLowerCase();
+    const files = project.files.filter((file) => !query || file.path.toLowerCase().includes(query));
+    const tree = el("div", "code-tree"); tree.setAttribute("role", "tree"); tree.setAttribute("aria-label", "Project files");
+    const folders = new Map();
+    for (const file of files.slice(0, codeUi.treeLimit)) {
+      const folder = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "Root";
+      if (!folders.has(folder)) folders.set(folder, []); folders.get(folder).push(file);
+    }
+    for (const [folder, folderFiles] of folders) {
+      const collapsed = codeUi.collapsedFolders.has(folder) && !query;
+      const folderButton = button(`${collapsed ? "▸" : "▾"} ${folder}`, "code-folder", () => {
+        if (codeUi.collapsedFolders.has(folder)) codeUi.collapsedFolders.delete(folder); else codeUi.collapsedFolders.add(folder); render();
+      });
+      folderButton.setAttribute("aria-expanded", String(!collapsed)); tree.append(folderButton);
+      if (!collapsed) for (const file of folderFiles) {
+        const item = button("", "code-file", () => openCodeFile(file.id));
+        item.setAttribute("role", "treeitem");
+        if (file.id === project.activeFileId) item.setAttribute("aria-current", "true");
+        item.append(el("span", "code-file-name", file.path.split("/").pop()),
+          el("span", "code-file-meta", `${file.language}${file.draft !== file.content ? " • unsaved" : ""}`));
+        tree.append(item);
+      }
+    }
+    if (!files.length) tree.append(el("p", "muted", "No files match the filter."));
+    container.append(tree);
+    if (files.length > codeUi.treeLimit) container.append(button(`Show more files (${files.length} total)`, "secondary-button compact", () => { codeUi.treeLimit += 200; render(); }));
+  }
+  function renderCodeEditor(container, project) {
+    const file = activeCodeFile(project);
+    const tabs = el("div", "code-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Open files");
+    for (const id of project.openFileIds) {
+      const open = project.files.find((item) => item.id === id); if (!open) continue;
+      const tab = el("div", `code-tab${open.id === project.activeFileId ? " active" : ""}`);
+      const selectTab = button(`${open.path.split("/").pop()}${open.draft !== open.content ? " •" : ""}`, "code-tab-main", () => openCodeFile(open.id));
+      selectTab.setAttribute("role", "tab"); selectTab.setAttribute("aria-selected", String(open.id === project.activeFileId)); selectTab.title = open.path;
+      const close = button("✕", "code-tab-close", () => closeCodeTab(open.id)); close.setAttribute("aria-label", `Close ${open.path}`);
+      tab.append(selectTab, close); tabs.append(tab);
+    }
+    container.append(tabs);
+    if (!file) { container.append(el("div", "empty", "Create or import a file to start coding.")); return; }
+    const toolbar = el("div", "code-toolbar");
+    const status = el("span", "muted small", "");
+    const updateStatus = (editor) => {
+      const before = editor.value.slice(0, editor.selectionStart); const line = before.split("\n").length;
+      const column = before.length - before.lastIndexOf("\n");
+      status.textContent = `${file.path} · ${file.language} · Ln ${line}, Col ${column} · ${editor.value.split("\n").length} lines · ${editor.value.length} chars${file.draft !== file.content ? " · unsaved draft autosaved" : " · saved"}`;
+    };
+    toolbar.append(
+      button("Save", "primary-button compact", () => { file.content = file.draft; file.updatedAt = Date.now(); save(true); render(); toast("File saved locally.", "success"); }),
+      button("Undo", "secondary-button compact", () => undoCodeChange()),
+      button("Redo", "secondary-button compact", () => redoCodeChange()),
+      button("Format", "secondary-button compact", () => formatCodeFile(file)),
+      button("Comment", "secondary-button compact", () => toggleCodeComment(file)),
+      button("Duplicate line", "secondary-button compact", () => duplicateCodeLine(file)),
+      button("Go to line", "secondary-button compact", () => goToCodeLine(file)),
+      status
+    );
+    container.append(toolbar);
+    const settings = el("div", "code-editor-settings");
+    const wrap = checkbox("Wrap", state.settings.codeWrap);
+    wrap.box.addEventListener("change", () => { state.settings.codeWrap = wrap.box.checked; save(true); render(); });
+    const font = select([[11,"11 px"],[12,"12 px"],[14,"14 px"],[16,"16 px"],[18,"18 px"],[20,"20 px"]], state.settings.codeFontSize);
+    font.setAttribute("aria-label", "Editor font size");
+    font.addEventListener("change", () => { state.settings.codeFontSize = Number(font.value); save(true); render(); });
+    const tabSize = select([[2,"2 spaces"],[4,"4 spaces"]], state.settings.codeTabSize);
+    tabSize.setAttribute("aria-label", "Tab size");
+    tabSize.addEventListener("change", () => { state.settings.codeTabSize = Number(tabSize.value); save(true); render(); });
+    settings.append(wrap.label, field("Font", font), field("Indent", tabSize));
+    container.append(settings);
+    const editorWrap = el("div", "code-editor-wrap");
+    const lines = el("pre", "code-lines"); lines.setAttribute("aria-hidden", "true");
+    const editor = textarea(file.draft, "Write code here"); editor.className = "code-editor"; editor.spellcheck = false;
+    editor.setAttribute("aria-label", `Code editor for ${file.path}`); editor.dataset.codeEditor = "true";
+    editor.classList.add(`code-font-${state.settings.codeFontSize}`); lines.classList.add(`code-font-${state.settings.codeFontSize}`);
+    editor.wrap = state.settings.codeWrap ? "soft" : "off";
+    const drawLines = () => { lines.textContent = Array.from({ length: Math.min(20000, editor.value.split("\n").length) }, (_v, i) => i + 1).join("\n"); };
+    drawLines(); updateStatus(editor);
+    editor.addEventListener("scroll", () => { lines.scrollTop = editor.scrollTop; });
+    editor.addEventListener("click", () => updateStatus(editor));
+    editor.addEventListener("keyup", () => updateStatus(editor));
+    editor.addEventListener("input", () => {
+      file.draft = editor.value.slice(0, Core.LIMITS.codeFileChars); file.updatedAt = Date.now(); project.updatedAt = Date.now();
+      drawLines(); updateStatus(editor);
+      clearTimeout(codeTimer); codeTimer = setTimeout(() => { save(true); const preview = $("[data-code-preview]"); if (preview) preview.replaceChildren(syntaxPreview(file)); }, 350);
+    });
+    editor.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { event.preventDefault(); editor.blur(); return; }
+      if (event.key === "Tab") {
+        event.preventDefault(); const spaces = " ".repeat(state.settings.codeTabSize);
+        editor.setRangeText(spaces, editor.selectionStart, editor.selectionEnd, "end");
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key === "/") { event.preventDefault(); toggleCodeComment(file, editor); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") { event.preventDefault(); duplicateCodeLine(file, editor); }
+      if (event.altKey && event.key === "ArrowUp") { event.preventDefault(); moveCodeLine(file, -1, editor); }
+      if (event.altKey && event.key === "ArrowDown") { event.preventDefault(); moveCodeLine(file, 1, editor); }
+    });
+    editorWrap.append(lines, editor); container.append(editorWrap);
+    const outline = Core.codeOutline(file.path, file.draft);
+    const outlineCard = el("section", "card code-outline");
+    outlineCard.append(el("h3", "", "Outline"));
+    if (!outline.length) outlineCard.append(el("p", "muted", "No functions, classes, or headings detected."));
+    for (const symbol of outline.slice(0, 100)) outlineCard.append(button(`${symbol.name} · line ${symbol.line}`, "list-item", () => jumpToCodeLine(editor, symbol.line)));
+    const previewCard = el("section", "card code-preview-card");
+    previewCard.append(el("h3", "", "Syntax preview"));
+    const previewHost = el("div"); previewHost.dataset.codePreview = "true"; previewHost.append(syntaxPreview(file)); previewCard.append(previewHost);
+    container.append(outlineCard, previewCard);
+  }
+  function jumpToCodeLine(editor, line) {
+    const lines = editor.value.split("\n"); const target = Math.max(1, Math.min(lines.length, line));
+    const index = lines.slice(0, target - 1).reduce((sum, item) => sum + item.length + 1, 0);
+    editor.focus(); editor.setSelectionRange(index, index);
+    editor.scrollTop = Math.max(0, (target - 3) * (state.settings.codeFontSize * 1.55));
+  }
+  function goToCodeLine(file) {
+    const content = el("div"); const line = input("1", "number", "Line number"); line.min = "1";
+    const row = el("div", "row");
+    row.append(button("Cancel", "secondary-button", () => closeModal()), button("Go", "primary-button", () => {
+      closeModal(true); const editor = $("[data-code-editor]"); if (editor) jumpToCodeLine(editor, Number(line.value) || 1);
+    }));
+    content.append(field("Line", line), row); openModal(`Go to line in ${file.path}`, content);
+  }
+  function pushCodeUndo(file, before) {
+    codeUi.undoStack.push({ fileId: file.id, before, after: file.draft });
+    codeUi.undoStack = codeUi.undoStack.slice(-50); codeUi.redoStack = [];
+  }
+  function undoCodeChange() {
+    const project = activeCodeProject(); const change = codeUi.undoStack.pop();
+    if (!change) { toast("Nothing to undo.", "info"); return; }
+    const file = project.files.find((item) => item.id === change.fileId); if (!file) return;
+    codeUi.redoStack.push(change); file.draft = change.before; project.activeFileId = file.id; save(true); render();
+  }
+  function redoCodeChange() {
+    const project = activeCodeProject(); const change = codeUi.redoStack.pop();
+    if (!change) { toast("Nothing to redo.", "info"); return; }
+    const file = project.files.find((item) => item.id === change.fileId); if (!file) return;
+    codeUi.undoStack.push(change); file.draft = change.after; project.activeFileId = file.id; save(true); render();
+  }
+  function formatCodeFile(file) {
+    const before = file.draft;
+    try {
+      if (file.language === "json") file.draft = `${JSON.stringify(JSON.parse(file.draft), null, state.settings.codeTabSize)}\n`;
+      else file.draft = file.draft.replace(/[ \t]+$/gm, "").replace(/\n{4,}/g, "\n\n\n").replace(/\n*$/, "\n");
+      pushCodeUndo(file, before); save(true); render(); toast("Formatted safely.", "success");
+    } catch { toast("JSON is invalid, so formatting was not applied.", "error"); }
+  }
+  function editorLineRange(editor) {
+    const start = editor.value.lastIndexOf("\n", Math.max(0, editor.selectionStart - 1)) + 1;
+    let end = editor.value.indexOf("\n", editor.selectionEnd); if (end < 0) end = editor.value.length;
+    return { start, end };
+  }
+  function toggleCodeComment(file, editor = $("[data-code-editor]")) {
+    if (!editor) return; const before = file.draft; const { start, end } = editorLineRange(editor);
+    const marker = ["python","shell","yaml","ruby","toml"].includes(file.language) ? "# " : "// ";
+    const block = editor.value.slice(start, end).split("\n");
+    const uncomment = block.every((line) => !line.trim() || line.trimStart().startsWith(marker.trim()));
+    const next = block.map((line) => uncomment ? line.replace(marker, "") : `${marker}${line}`).join("\n");
+    editor.setRangeText(next, start, end, "select"); file.draft = editor.value; pushCodeUndo(file, before); save(true); render();
+  }
+  function duplicateCodeLine(file, editor = $("[data-code-editor]")) {
+    if (!editor) return; const before = file.draft; const { start, end } = editorLineRange(editor);
+    const line = editor.value.slice(start, end);
+    editor.setRangeText(`${line}\n${line}`, start, end, "end"); file.draft = editor.value; pushCodeUndo(file, before); save(true); render();
+  }
+  function moveCodeLine(file, direction, editor) {
+    const before = file.draft; const lines = editor.value.split("\n");
+    const current = editor.value.slice(0, editor.selectionStart).split("\n").length - 1;
+    const target = current + direction; if (target < 0 || target >= lines.length) return;
+    [lines[current], lines[target]] = [lines[target], lines[current]];
+    file.draft = lines.join("\n"); pushCodeUndo(file, before); save(true); render();
+    requestAnimationFrame(() => { const next = $("[data-code-editor]"); if (next) jumpToCodeLine(next, target + 1); });
+  }
+  const CODE_SNIPPETS = [
+    { title: "Fetch with timeout", language: "javascript", body: "async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {\n  const controller = new AbortController();\n  const timer = setTimeout(() => controller.abort(), timeoutMs);\n  try { return await fetch(url, { ...options, signal: controller.signal }); }\n  finally { clearTimeout(timer); }\n}\n" },
+    { title: "Node test", language: "javascript", body: "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\n\ntest(\"behavior\", () => {\n  assert.equal(true, true);\n});\n" },
+    { title: "Python main guard", language: "python", body: "def main() -> None:\n    pass\n\nif __name__ == \"__main__\":\n    main()\n" },
+    { title: "Accessible button", language: "html", body: "<button type=\"button\" aria-label=\"Describe action\">Action</button>\n" }
+  ];
+  function renderCodeAi(container, project) {
+    const file = activeCodeFile(project); const agent = activeAgent(); const provider = providerFor(agent);
+    container.append(el("h3", "", "AI coding assistant"),
+      el("p", "muted", `${agent.name} · ${provider.name} · ${provider.model}. Secret files are excluded and likely secrets are redacted from context.`));
+    const action = select([["explain","Explain"],["refactor","Refactor"],["fix","Fix bugs"],["tests","Generate tests"],["review","Review"]], codeUi.aiAction);
+    action.setAttribute("aria-label", "AI coding action");
+    action.addEventListener("change", () => { codeUi.aiAction = action.value; });
+    const contextMode = select([["active","Active file"],["open","Open files"],["project","Whole project (capped)"]], codeUi.contextMode);
+    contextMode.setAttribute("aria-label", "AI context");
+    contextMode.addEventListener("change", () => { codeUi.contextMode = contextMode.value; });
+    const prompt = textarea(codeUi.aiPrompt, "Describe the coding task, constraints, and expected behavior");
+    prompt.setAttribute("aria-label", "AI coding prompt");
+    prompt.addEventListener("input", () => { codeUi.aiPrompt = prompt.value; });
+    const output = el("pre", "code code-ai-output", codeUi.aiOutput || "AI output will appear here. Proposed file changes require diff review before applying.");
+    output.setAttribute("aria-live", "polite");
+    const row = el("div", "row");
+    const runButton = button(codeRun ? "Running…" : "Run AI", "primary-button", () => runCodeAi(project, file, output));
+    runButton.disabled = Boolean(codeRun);
+    row.append(runButton, button("Cancel", "danger-button", () => { if (codeRun) codeRun.controller.abort(); }));
+    container.append(field("Action", action), field("Context", contextMode), field("Task", prompt), row, output);
+    if (codeUi.proposal && file) {
+      const targetFile = project.files.find((item) => item.path === codeUi.proposal.targetPath);
+      const diff = Core.diffLines(targetFile ? targetFile.draft : "", codeUi.proposal.content);
+      const card = el("section", "card code-diff-card");
+      card.append(el("h3", "", `Proposed change for ${codeUi.proposal.targetPath || file.path}`),
+        el("p", "muted", `${diff.additions} additions · ${diff.removals} removals${diff.truncated ? " · diff truncated for performance" : ""}`));
+      const diffBox = el("div", "code-diff"); diffBox.setAttribute("aria-label", "Proposed code diff");
+      for (const item of diff.rows.slice(0, 1000)) {
+        const line = el("div", `code-diff-line ${item.type}`);
+        line.append(el("span", "code-diff-number", String(item.afterLine || item.beforeLine || "")),
+          el("span", "code-diff-sign", item.type === "add" ? "+" : item.type === "remove" ? "−" : " "),
+          el("code", "", item.text || " "));
+        diffBox.append(line);
+      }
+      const actions = el("div", "row");
+      actions.append(button("Reject proposal", "danger-button", () => { codeUi.proposal = null; codeLog("ai", `Rejected AI proposal for ${file.path}.`); save(true); render(); }),
+        button("Apply proposal", "primary-button", () => {
+          const targetPath = codeUi.proposal.targetPath || file.path;
+          codeCheckpoint(`Before AI change to ${targetPath}`);
+          let target = project.files.find((item) => item.path === targetPath);
+          if (!target) {
+            target = Core.normalizeCodeFile({ path: targetPath, content: "", draft: "" });
+            project.files.push(target); project.files.sort((a,b) => a.path.localeCompare(b.path));
+          }
+          const before = target.draft; target.draft = codeUi.proposal.content; pushCodeUndo(target, before);
+          if (!project.openFileIds.includes(target.id)) project.openFileIds.push(target.id);
+          project.activeFileId = target.id; codeUi.proposal = null; codeUi.panel = "editor";
+          codeLog("ai", `Applied reviewed AI proposal to ${targetPath}.`); save(true); render(); toast("Proposal applied as an unsaved draft. Review and save.", "success");
+        }));
+      card.append(diffBox, actions); container.append(card);
+    }
+  }
+  async function runCodeAi(project, file, output) {
+    if (codeRun) { toast("Another code operation is already running.", "error"); return; }
+    if (!file) { toast("Open a file first.", "error"); return; }
+    const agent = activeAgent(); const provider = providerFor(agent);
+    const actionLabels = { explain: "Explain the code, data flow, risks, and edge cases.", refactor: "Refactor for clarity, performance, and maintainability without changing behavior. Return the complete revised file in one fenced code block, then a short summary.",
+      fix: "Find and fix bugs and security issues. Return the complete corrected file in one fenced code block, then explain each fix.", tests: "Generate thorough automated tests. Return the complete test file in one fenced code block, then list coverage and limitations.",
+      review: "Review for correctness, security, accessibility, performance, lifecycle cleanup, and missing tests. Rank findings by severity." };
+    const task = codeUi.aiPrompt.trim() || actionLabels[codeUi.aiAction];
+    const context = Core.codeContext(project, file.id, codeUi.contextMode, 60000);
+    const controller = new AbortController(); codeRun = { controller, kind: "code-ai" };
+    output.textContent = "Working…"; render();
+    try {
+      let reply;
+      if (provider.type === "demo") {
+        await new Promise((resolve, reject) => { const timer = setTimeout(resolve, 250); controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(controller.signal.reason || new Error("Cancelled.")); }, { once: true }); });
+        const outline = Core.codeOutline(file.path, file.draft);
+        if (codeUi.aiAction === "tests") {
+          const testBody = file.language === "python"
+            ? `def test_${file.path.split("/").pop().replace(/\W/g, "_")}():\n    assert True  # Replace with behavior-specific assertions.\n`
+            : `import test from "node:test";\nimport assert from "node:assert/strict";\n\ntest("${file.path} behavior", () => {\n  assert.ok(true, "Replace with behavior-specific assertions.");\n});\n`;
+          reply = `Offline Demo test proposal for ${file.path}. Connect a real provider for project-specific tests.\n\n\`\`\`${file.language}\n${testBody}\`\`\``;
+        } else if (codeUi.aiAction === "explain" || codeUi.aiAction === "review") {
+          reply = `Offline Demo ${codeUi.aiAction} for ${file.path}\n\nLanguage: ${file.language}\nLines: ${file.draft.split("\n").length}\nSymbols: ${outline.map((s) => `${s.name} (line ${s.line})`).join(", ") || "none detected"}\n\nConnect an OpenAI-compatible provider or Ollama for model-generated analysis. No code was changed.`;
+        } else {
+          reply = "Offline Demo does not invent a refactor or bug fix. Connect an OpenAI-compatible provider or Ollama, then run the action again. No code was changed.";
+        }
+      } else {
+        reply = await runProviderMessages(agent, [{ role: "user", content: `${actionLabels[codeUi.aiAction]}\n\nTask: ${task}\n\nActive file: ${file.path}\n\n${context}` }],
+          controller.signal, (status) => { codeUi.aiOutput = status; },
+          "You are a senior software engineer. Be precise, secure, and test-oriented. Never claim code was executed unless tool output proves it. For file-changing actions, return one complete fenced code block for the active file.");
+      }
+      codeUi.aiOutput = reply;
+      const proposal = ["refactor","fix","tests"].includes(codeUi.aiAction) ? Core.extractCodeProposal(reply) : null;
+      if (proposal) {
+        const base = file.path.split("/").pop().replace(/\.[^.]+$/, "");
+        const ext = file.language === "python" ? "py" : file.language === "typescript" ? "ts" : "mjs";
+        proposal.targetPath = codeUi.aiAction === "tests" ? `tests/${base}.test.${ext}` : file.path;
+      }
+      codeUi.proposal = proposal && proposal.content !== file.draft ? proposal : null;
+      state.usage.requests++; state.usage.estimatedTokens += Core.estimateTokens(context + reply);
+      codeLog("ai", `${codeUi.aiAction} completed for ${file.path}${codeUi.proposal ? "; proposal awaiting review" : ""}.`);
+      logActivity("code", `AI ${codeUi.aiAction} completed in Code Studio.`);
+      toast(codeUi.proposal ? "AI proposal ready for diff review." : "AI coding task complete.", "success");
+    } catch (error) {
+      codeUi.aiOutput = controller.signal.aborted ? "AI coding task cancelled." : `AI coding task failed: ${error.message}`;
+      toast(codeUi.aiOutput, "error");
+    } finally { codeRun = null; save(true); render(); }
+  }
+  function renderCodeTools(container, project) {
+    const file = activeCodeFile(project);
+    const searchCard = el("section", "card"); searchCard.append(el("h3", "", "Project search & replace"));
+    const query = input(codeUi.search, "search", "Search text or regex"); query.setAttribute("aria-label", "Project search");
+    const replacement = input(codeUi.replacement, "text", "Replacement"); replacement.setAttribute("aria-label", "Replacement text");
+    const regex = checkbox("Regular expression", codeUi.regex); const caseSensitive = checkbox("Case sensitive", codeUi.caseSensitive);
+    const results = el("div", "code-search-results");
+    const sync = () => { codeUi.search = query.value; codeUi.replacement = replacement.value; codeUi.regex = regex.box.checked; codeUi.caseSensitive = caseSensitive.box.checked; };
+    const doSearch = () => {
+      sync(); results.replaceChildren();
+      try {
+        const found = Core.codeSearch(project, query.value, { regex: regex.box.checked, caseSensitive: caseSensitive.box.checked });
+        results.append(el("p", "muted", `${found.length} result${found.length === 1 ? "" : "s"}${found.length >= 500 ? " (capped)" : ""}`));
+        for (const item of found.slice(0, 100)) results.append(button(`${item.path}:${item.line} — ${item.preview}`, "list-item", () => { openCodeFile(item.fileId); requestAnimationFrame(() => { const editor = $("[data-code-editor]"); if (editor) jumpToCodeLine(editor, item.line); }); }));
+      } catch (error) { results.append(el("p", "muted", error.message)); }
+    };
+    const searchRow = el("div", "row");
+    searchRow.append(button("Search project", "primary-button compact", doSearch),
+      button("Replace in file", "secondary-button compact", () => replaceCode(false)),
+      button("Replace in project", "danger-button compact", () => replaceCode(true)));
+    function replaceCode(all) {
+      sync(); if (!query.value) { toast("Enter search text first.", "error"); return; }
+      const run = () => {
+        try {
+          codeCheckpoint("Before search and replace");
+          const result = Core.codeReplace(project, query.value, replacement.value, { regex: regex.box.checked, caseSensitive: caseSensitive.box.checked, fileId: all ? "" : file && file.id });
+          Object.assign(project, result.project); codeLog("edit", `Replaced ${result.replacements} matches${all ? " across project" : " in active file"}.`);
+          save(true); render(); toast(`${result.replacements} replacements made as unsaved drafts.`, "success");
+        } catch (error) { toast(error.message, "error"); }
+      };
+      if (all) confirmAction("Replace across project", "This changes matching drafts in every file. A checkpoint will be created first.", "Replace all", run); else run();
+    }
+    searchCard.append(field("Search", query), field("Replace with", replacement), regex.label, caseSensitive.label, searchRow, results);
+    container.append(searchCard);
+    const snippetCard = el("section", "card"); snippetCard.append(el("h3", "", "Snippets & templates"));
+    for (const snippet of [...CODE_SNIPPETS, ...state.codeSnippets]) {
+      const row = el("div", "row between");
+      row.append(el("span", "", `${snippet.title} · ${snippet.language}`), button("Insert", "secondary-button compact", () => {
+        if (!file) return; const before = file.draft; file.draft = `${file.draft}${file.draft.endsWith("\n") || !file.draft ? "" : "\n"}${snippet.body}`;
+        pushCodeUndo(file, before); save(true); codeUi.panel = "editor"; render(); toast("Snippet inserted as an unsaved draft.", "success");
+      }));
+      snippetCard.append(row);
+    }
+    snippetCard.append(button("Save selection as snippet", "primary-button compact", () => {
+      const editor = $("[data-code-editor]"); const selected = editor && editor.value.slice(editor.selectionStart, editor.selectionEnd);
+      if (!selected || !selected.trim()) { toast("Select code in the editor first.", "error"); return; }
+      state.codeSnippets.unshift({ id: Core.id("snippet"), title: `${file.path.split("/").pop()} snippet`, language: file.language, body: selected.slice(0,50000), favorite: false, createdAt: Date.now() });
+      state.codeSnippets = state.codeSnippets.slice(0, Core.LIMITS.codeSnippets); save(true); render(); toast("Snippet saved.", "success");
+    }));
+    container.append(snippetCard);
+    const commandCard = el("section", "card"); commandCard.append(el("h3", "", "Command planner"),
+      el("p", "muted", "Browser and Android do not execute shell commands. Plan and copy commands here, or send an explicitly approved request to an MCP tool."));
+    const goal = input(codeUi.commandGoal, "text", "Goal, for example: run tests and build");
+    goal.addEventListener("input", () => { codeUi.commandGoal = goal.value; });
+    const planHost = el("div", "grid");
+    const drawPlan = () => {
+      planHost.replaceChildren();
+      for (const step of Core.commandPlan(project, goal.value)) {
+        const item = el("article", "card code-command");
+        item.append(el("strong", "", step.title), el("p", "muted", step.purpose));
+        if (step.command) {
+          item.append(el("pre", "code", step.command), el("span", step.risk.level === "normal" ? "pill" : "pill red", `Risk: ${step.risk.level}${step.risk.reasons.length ? ` — ${step.risk.reasons.join(" ")}` : ""}`),
+            button("Copy command", "secondary-button compact", async () => { try { await navigator.clipboard.writeText(step.command); toast("Command copied.", "success"); } catch { toast("Clipboard is unavailable.", "error"); } }),
+            button("Use in MCP request", "secondary-button compact", () => { codeUi.commandText = step.command; codeUi.mcpArgs = JSON.stringify({ command: step.command }, null, 2); render(); }));
+        }
+        planHost.append(item);
+      }
+    };
+    commandCard.append(field("Goal", goal), button("Build plan", "primary-button compact", drawPlan), planHost);
+    const custom = input(codeUi.commandText, "text", "Command to assess");
+    custom.addEventListener("input", () => { codeUi.commandText = custom.value; });
+    const risk = Core.commandRisk(codeUi.commandText);
+    commandCard.append(field("Assess a command", custom), el("p", "muted", codeUi.commandText ? `Risk: ${risk.level}. ${risk.reasons.join(" ") || "No known destructive pattern detected; still review before running."}` : "Enter a command to assess known destructive patterns."));
+    container.append(commandCard);
+    const mcpCard = el("section", "card"); mcpCard.append(el("h3", "", "Approved MCP execution"),
+      el("p", "muted", "Execution happens only on the connected MCP server, never silently in this browser or Android app. Every request requires explicit approval."));
+    if (!state.mcpServers.length) mcpCard.append(el("p", "muted", "Connect an MCP server in Tools & MCP first."));
+    else {
+      const serverSelect = select(state.mcpServers.map((server) => [server.id, server.name]), codeUi.mcpServerId || state.mcpServers[0].id);
+      const selectedServer = () => state.mcpServers.find((server) => server.id === serverSelect.value) || state.mcpServers[0];
+      const toolSelect = select(selectedServer().tools.length ? selectedServer().tools.map((tool) => [tool.name, tool.name]) : [["", "No tools discovered"]], codeUi.mcpToolName);
+      serverSelect.addEventListener("change", () => { codeUi.mcpServerId = serverSelect.value; codeUi.mcpToolName = ""; render(); });
+      toolSelect.addEventListener("change", () => { codeUi.mcpToolName = toolSelect.value; });
+      const args = textarea(codeUi.mcpArgs, "JSON object arguments");
+      args.addEventListener("input", () => { codeUi.mcpArgs = args.value; });
+      mcpCard.append(field("MCP server", serverSelect), field("Tool", toolSelect), field("Arguments (JSON object)", args),
+        button("Review & approve MCP call", "primary-button", () => approveCodeMcpCall(selectedServer(), toolSelect.value, args.value)));
+    }
+    container.append(mcpCard);
+    const checkpointCard = el("section", "card"); checkpointCard.append(el("h3", "", "Checkpoints"),
+      button("Create checkpoint", "secondary-button compact", () => { codeCheckpoint("Manual checkpoint"); save(true); render(); toast("Checkpoint created.", "success"); }));
+    for (const checkpoint of project.checkpoints) {
+      const row = el("div", "row between");
+      row.append(el("span", "", `${checkpoint.label} · ${new Date(checkpoint.createdAt).toLocaleString("en-GB")}`),
+        button("Restore", "secondary-button compact", () => confirmAction("Restore checkpoint", "Current drafts will be replaced. A new checkpoint of the current state will be created first.", "Restore", () => {
+          codeCheckpoint("Before checkpoint restore");
+          project.files = checkpoint.files.map((item) => Core.normalizeCodeFile({ path: item.path, content: item.content, draft: item.content })).filter(Boolean);
+          project.openFileIds = project.files[0] ? [project.files[0].id] : []; project.activeFileId = project.openFileIds[0] || "";
+          codeLog("checkpoint", `Restored checkpoint ${checkpoint.label}.`); save(true); render(); toast("Checkpoint restored.", "success");
+        })));
+      checkpointCard.append(row);
+    }
+    container.append(checkpointCard);
+    const logCard = el("section", "card"); logCard.append(el("h3", "", "Output & activity log"));
+    if (!project.log.length) logCard.append(el("p", "muted", "No Code Studio activity yet."));
+    for (const entry of project.log.slice(0, 100)) {
+      const item = el("article", "code-log-entry");
+      item.append(el("strong", "", `${entry.kind} · ${new Date(entry.createdAt).toLocaleString("en-GB")}`), el("pre", "code", entry.message));
+      logCard.append(item);
+    }
+    container.append(logCard);
+  }
+  function approveCodeMcpCall(server, toolName, argsText) {
+    if (!server || !toolName) { toast("Choose an MCP server and discovered tool first.", "error"); return; }
+    let args; try { args = JSON.parse(argsText || "{}"); } catch { toast("MCP arguments must be valid JSON.", "error"); return; }
+    if (!args || typeof args !== "object" || Array.isArray(args)) { toast("MCP arguments must be a JSON object.", "error"); return; }
+    const command = typeof args.command === "string" ? args.command : "";
+    const risk = Core.commandRisk(command);
+    showChoice("Approve MCP execution", `Server: ${server.name}\nTool: ${toolName}\nRisk: ${risk.level}${risk.reasons.length ? `\n${risk.reasons.join("\n")}` : ""}\nArguments: ${JSON.stringify(args).slice(0, 1500)}`, [
+      ["Cancel", "secondary-button", () => {}],
+      ["Approve & execute on MCP server", "primary-button", async () => {
+        if (codeRun) { toast("Another code operation is already running.", "error"); return; }
+        const controller = new AbortController(); const client = new Core.McpClient(server, { timeoutMs: 120000 });
+        codeRun = { controller, client, kind: "code-mcp" }; render();
+        try {
+          await client.initialize(controller.signal);
+          const output = await client.callTool(toolName, args, controller.signal);
+          codeLog("mcp-output", JSON.stringify(output, null, 2).slice(0, 20000));
+          state.usage.toolCalls++; logActivity("mcp", `Approved Code Studio MCP tool ${toolName} on ${server.name}.`);
+          toast("MCP execution complete. Output is in the log.", "success");
+        } catch (error) {
+          codeLog("mcp-error", controller.signal.aborted ? "MCP execution cancelled." : `MCP execution failed: ${error.message}`);
+          toast(controller.signal.aborted ? "MCP execution cancelled." : error.message, "error");
+        } finally { client.close(); codeRun = null; save(true); render(); }
+      }]
+    ]);
+  }
+  function renderCodeStudio(main) {
+    const project = activeCodeProject(); const file = activeCodeFile(project); const dirty = codeDirtyFiles(project);
+    const shell = el("section", "code-studio");
+    const header = el("div", "code-studio-head");
+    const title = el("div");
+    title.append(el("h2", "", "Code Studio"), el("p", "muted", "Local projects, multi-file editing, AI diff review, safe import/export, and approved MCP execution."));
+    const headActions = el("div", "row");
+    headActions.append(button("New project", "primary-button compact", () => codeProjectModal()),
+      button("Import files", "secondary-button compact", importCodeFiles),
+      button("Import ZIP / JSON", "secondary-button compact", importCodeBundle),
+      button("GitHub import", "secondary-button compact", githubImportModal));
+    header.append(title, headActions); shell.append(header);
+    const projectBar = el("div", "code-project-bar");
+    const projectSelect = select(state.codeProjects.map((item) => [item.id, item.name]), project.id);
+    projectSelect.setAttribute("aria-label", "Active code project");
+    projectSelect.addEventListener("change", () => {
+      const switchProject = () => { state.settings.activeCodeProjectId = projectSelect.value; codeUi.proposal = null; codeUi.undoStack = []; codeUi.redoStack = []; save(true); render(); };
+      if (dirty.length) showChoice("Unsaved code changes", "Save drafts before switching projects, discard them, or stay.", [
+        ["Stay", "primary-button", () => render()],
+        ["Discard & switch", "danger-button", () => { discardCodeDrafts(); switchProject(); }],
+        ["Save & switch", "secondary-button", () => { saveAllCodeFiles(); switchProject(); }]
+      ]); else switchProject();
+    });
+    projectBar.append(field("Project", projectSelect),
+      el("span", dirty.length ? "pill red" : "pill", dirty.length ? `${dirty.length} unsaved file${dirty.length === 1 ? "" : "s"}` : "All files saved"),
+      el("span", "pill", `${project.files.length} files`),
+      button("Edit", "secondary-button compact", () => codeProjectModal(project)),
+      button("Export JSON", "secondary-button compact", () => download(`${project.name}-agentforge-project.json`, JSON.stringify(Core.exportCodeProject(project), null, 2))),
+      button("Export ZIP", "secondary-button compact", () => downloadBlob(`${project.name}.zip`, new Blob([Core.createStoredZip(project.files.map((item) => ({ path: item.path, content: item.draft })))], { type: "application/zip" }))),
+      button("Delete project", "danger-button compact", () => confirmAction("Delete project", `Delete ${project.name} and its local drafts? Export first if you need a copy.`, "Delete", () => {
+        state.codeProjects = state.codeProjects.filter((item) => item.id !== project.id);
+        if (!state.codeProjects.length) state.codeProjects = [Core.codeProjectTemplate("blank")];
+        state.settings.activeCodeProjectId = state.codeProjects[0].id; save(true); render(); toast("Project deleted.", "success");
+      })));
+    if (project.description) projectBar.append(el("p", "muted code-project-description", project.description));
+    if (project.sourceUrl) projectBar.append(el("p", "muted small", `Source: ${project.sourceUrl} (read-only import)`));
+    shell.append(projectBar);
+    const panelTabs = el("div", "code-panel-tabs"); panelTabs.setAttribute("role", "tablist"); panelTabs.setAttribute("aria-label", "Code Studio panels");
+    for (const [panel, label] of [["files","Files"],["editor","Editor"],["ai","AI"],["tools","Search & Tools"]]) {
+      const tab = button(label, `code-panel-tab${codeUi.panel === panel ? " active" : ""}`, () => { codeUi.panel = panel; render(); });
+      tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(codeUi.panel === panel)); panelTabs.append(tab);
+    }
+    shell.append(panelTabs);
+    const layout = el("div", "code-layout");
+    const filesPanel = el("aside", `card code-panel code-files-panel${codeUi.panel === "files" ? " mobile-active" : ""}`);
+    filesPanel.append(el("h3", "", "Explorer"));
+    const fileActions = el("div", "row");
+    fileActions.append(button("New file", "primary-button compact", () => codeFileModal()),
+      button("Quick open", "secondary-button compact", quickOpenCodeFile));
+    if (file) fileActions.append(button("Rename", "secondary-button compact", () => codeFileModal(file)),
+      button("Duplicate", "secondary-button compact", () => codeFileModal(file, true)),
+      button("Delete", "danger-button compact", () => confirmAction("Delete file", `Delete ${file.path}? A checkpoint will be created first.`, "Delete", () => {
+        codeCheckpoint(`Before deleting ${file.path}`);
+        project.files = project.files.filter((item) => item.id !== file.id);
+        project.openFileIds = project.openFileIds.filter((id) => id !== file.id);
+        project.activeFileId = project.openFileIds[0] || (project.files[0] && project.files[0].id) || "";
+        save(true); render(); toast("File deleted.", "success");
+      })));
+    filesPanel.append(fileActions); renderCodeTree(filesPanel, project);
+    const editorPanel = el("section", `card code-panel code-editor-panel${codeUi.panel === "editor" ? " mobile-active" : ""}`);
+    renderCodeEditor(editorPanel, project);
+    const sidePanel = el("aside", `card code-panel code-side-panel${["ai","tools"].includes(codeUi.panel) ? " mobile-active" : ""}`);
+    const sideTabs = el("div", "row");
+    sideTabs.append(button("AI", codeUi.panel === "ai" ? "primary-button compact" : "secondary-button compact", () => { codeUi.panel = "ai"; render(); }),
+      button("Search & Tools", codeUi.panel === "tools" ? "primary-button compact" : "secondary-button compact", () => { codeUi.panel = "tools"; render(); }));
+    sidePanel.append(sideTabs);
+    if (codeUi.panel === "tools") renderCodeTools(sidePanel, project); else renderCodeAi(sidePanel, project);
+    layout.append(filesPanel, editorPanel, sidePanel); shell.append(layout);
+    shell.append(el("p", "muted small code-shortcuts", "Shortcuts: Ctrl/Cmd+S save all · Ctrl/Cmd+P quick open · Ctrl/Cmd+/ comment · Ctrl/Cmd+D duplicate line · Alt+↑/↓ move line · Ctrl/Cmd+` tools. Drafts autosave locally; Save marks them as the saved version."));
+    main.append(shell);
+  }
+
   function renderTools(main) {
     main.append(pageHead("Tools & MCP", "Use safe built-in tools or connect remote MCP servers over Streamable HTTP.", [
       button("Add MCP server", "primary-button", () => editMcpServer(null))
@@ -1688,6 +2430,9 @@
     disposed = true;
     cancelActiveRun();
     cancelMediaRun();
+    if (codeRun) codeRun.controller.abort();
+    codeRun = null;
+    clearTimeout(codeTimer);
     for (const url of objectUrls) URL.revokeObjectURL(url);
     objectUrls.clear();
     if (activeRun && activeRun.client) activeRun.client.close();
@@ -1718,12 +2463,24 @@
     window.addEventListener("popstate", (event) => {
       const view = event.state && event.state.agentForgeView;
       if (view && VIEWS.some(([name]) => name === view)) {
+        if (currentView === "code" && view !== "code" && codeDirtyFiles().length) {
+          history.pushState({ agentForgeView: "code" }, "", "#code");
+          showChoice("Unsaved code changes", "Save code drafts before leaving Code Studio, discard them, or stay and keep editing.", [
+            ["Stay", "primary-button", () => {}],
+            ["Discard drafts", "danger-button", () => { discardCodeDrafts(); navigate(view, false, true); }],
+            ["Save & leave", "secondary-button", () => { saveAllCodeFiles(); navigate(view, false, true); }]
+          ]);
+          return;
+        }
         currentView = view;
         if (viewHistory[viewHistory.length - 1] !== view) viewHistory.push(view);
         render();
       }
     });
     document.addEventListener("keydown", (event) => {
+      if (currentView === "code" && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); saveAllCodeFiles(); toast("Code saved locally.", "success"); return; }
+      if (currentView === "code" && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") { event.preventDefault(); quickOpenCodeFile(); return; }
+      if (currentView === "code" && (event.ctrlKey || event.metaKey) && event.key === "`") { event.preventDefault(); codeUi.panel = "tools"; render(); return; }
       if (event.key === "Escape") {
         if (modalCleanup) modalCleanup.requestClose();
         else if ($(".sidebar").classList.contains("open")) closeDrawer();

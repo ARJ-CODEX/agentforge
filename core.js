@@ -8,7 +8,8 @@
   const LIMITS = Object.freeze({
     agents: 100, providers: 50, conversations: 300, messagesPerConversation: 1000,
     memories: 2000, documents: 500, tasks: 1000, workflows: 200, mcpServers: 50,
-    activity: 500, mediaJobs: 300, mediaAssets: 300, prompts: 2000, promptHistory: 200, text: 200000, name: 120, importBytes: 10 * 1024 * 1024, mediaBytes: 8 * 1024 * 1024
+    activity: 500, mediaJobs: 300, mediaAssets: 300, prompts: 2000, promptHistory: 200, text: 200000, name: 120, importBytes: 10 * 1024 * 1024, mediaBytes: 8 * 1024 * 1024,
+    codeProjects: 30, codeFilesPerProject: 1000, codeFileChars: 524288, codeProjectChars: 4194304, codeOpenTabs: 30, codeCheckpoints: 20, codeSnippets: 500, codeLog: 200
   });
   const PROVIDER_TYPES = new Set(["demo", "openai-compatible", "ollama"]);
   let counter = 0;
@@ -282,6 +283,350 @@
     const seen = new Set();
     return arr(raw, 5000).map((prompt) => normalizePrompt({ ...prompt, id: undefined }, seen)).filter(Boolean).slice(0, LIMITS.prompts);
   }
+
+  /* Code Studio: dependency-free, bounded, and safe for untrusted projects. */
+  const CODE_TEXT_EXTENSIONS = new Set(["js","mjs","cjs","ts","tsx","jsx","json","html","htm","css","scss","md","txt","py","java","kt","kts","c","h","cpp","hpp","cs","go","rs","php","rb","swift","sh","bash","zsh","yml","yaml","toml","ini","cfg","xml","svg","sql","vue","svelte","gitignore","env.example","dockerfile","makefile","gradle","properties","csv","tsv","log"]);
+  const CODE_SECRET_PATH = /(^|\/)(\.env($|\..*)|.*\.(pem|key|p12|pfx|keystore|jks)|id_rsa.*|credentials.*|secrets?\..*)$/i;
+  function normalizeCodePath(value) {
+    let path = str(value, 500).replace(/\\/g, "/").replace(/^\/+/, "").trim();
+    path = path.split("/").filter((part) => part && part !== "." && part !== "..").join("/");
+    if (!path || path.length > 400 || /[\0-\x1f\x7f]/.test(path)) return "";
+    return path;
+  }
+  function codeLanguage(path) {
+    const name = String(path || "").split("/").pop().toLowerCase();
+    if (name === "dockerfile") return "dockerfile";
+    if (name === "makefile") return "makefile";
+    const ext = name.includes(".") ? name.split(".").pop() : name;
+    return ({js:"javascript",mjs:"javascript",cjs:"javascript",jsx:"javascript",ts:"typescript",tsx:"typescript",py:"python",md:"markdown",yml:"yaml",sh:"shell",bash:"shell",zsh:"shell",htm:"html",kt:"kotlin",kts:"kotlin",rs:"rust",rb:"ruby",cs:"csharp",cpp:"cpp",hpp:"cpp"}[ext] || ext || "text").slice(0, 40);
+  }
+  function isCodeTextPath(path) {
+    const name = String(path || "").split("/").pop().toLowerCase();
+    if (["dockerfile","makefile",".gitignore","license","readme"].includes(name)) return true;
+    const ext = name.includes(".") ? name.split(".").slice(1).join(".") : "";
+    return CODE_TEXT_EXTENSIONS.has(ext) || CODE_TEXT_EXTENSIONS.has(name.split(".").pop());
+  }
+  function isSecretCodePath(path) { return CODE_SECRET_PATH.test(String(path || "")); }
+  function normalizeCodeFile(raw, seen = new Set()) {
+    if (!raw || typeof raw !== "object") return null;
+    const path = normalizeCodePath(raw.path);
+    if (!path || !isCodeTextPath(path)) return null;
+    const content = str(raw.content, LIMITS.codeFileChars);
+    const draft = typeof raw.draft === "string" ? raw.draft.slice(0, LIMITS.codeFileChars) : content;
+    return { id: cleanId(raw.id, "code-file", seen), path, language: codeLanguage(path), content, draft,
+      updatedAt: num(raw.updatedAt, Date.now(), 0, 4102444800000) };
+  }
+  function normalizeCodeProject(raw, seen = new Set()) {
+    if (!raw || typeof raw !== "object") return null;
+    const fileSeen = new Set(); const paths = new Set(); let total = 0; const files = [];
+    for (const item of arr(raw.files, 5000)) {
+      const file = normalizeCodeFile(item, fileSeen);
+      if (!file || paths.has(file.path.toLowerCase())) continue;
+      total += file.content.length + file.draft.length;
+      if (total > LIMITS.codeProjectChars || files.length >= LIMITS.codeFilesPerProject) break;
+      paths.add(file.path.toLowerCase()); files.push(file);
+    }
+    files.sort((a,b) => a.path.localeCompare(b.path));
+    const fileIds = new Set(files.map((f) => f.id));
+    const openFileIds = arr(raw.openFileIds, LIMITS.codeOpenTabs).filter((idValue) => fileIds.has(idValue));
+    const checkpointSeen = new Set();
+    const checkpoints = arr(raw.checkpoints, LIMITS.codeCheckpoints).map((cp) => {
+      if (!cp || typeof cp !== "object") return null;
+      const cpSeen = new Set(); const cpPaths = new Set(); let cpTotal = 0; const cpFiles = [];
+      for (const item of arr(cp.files, LIMITS.codeFilesPerProject)) {
+        const file = normalizeCodeFile(item, cpSeen);
+        if (!file || cpPaths.has(file.path.toLowerCase())) continue;
+        cpTotal += file.content.length;
+        if (cpTotal > LIMITS.codeProjectChars) break;
+        cpPaths.add(file.path.toLowerCase()); cpFiles.push({ path: file.path, content: file.content });
+      }
+      return { id: cleanId(cp.id, "checkpoint", checkpointSeen), label: str(cp.label, 200, "Checkpoint") || "Checkpoint",
+        createdAt: num(cp.createdAt, Date.now(), 0, 4102444800000), files: cpFiles };
+    }).filter(Boolean);
+    return {
+      id: cleanId(raw.id, "code-project", seen),
+      name: str(raw.name, LIMITS.name, "Untitled project") || "Untitled project",
+      description: str(raw.description, 1000),
+      source: ["local","template","import","github"].includes(raw.source) ? raw.source : "local",
+      sourceUrl: validHttpUrl(raw.sourceUrl, false),
+      files, openFileIds: openFileIds.length ? openFileIds : (files[0] ? [files[0].id] : []),
+      activeFileId: fileIds.has(raw.activeFileId) ? raw.activeFileId : (openFileIds[0] || (files[0] && files[0].id) || ""),
+      checkpoints,
+      log: arr(raw.log, LIMITS.codeLog).map((entry) => entry && typeof entry === "object" ? {
+        id: cleanId(entry.id, "code-log", new Set()), kind: str(entry.kind, 40, "info"),
+        message: str(entry.message, 20000), createdAt: num(entry.createdAt, Date.now(), 0, 4102444800000)
+      } : null).filter(Boolean),
+      createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
+      updatedAt: num(raw.updatedAt, Date.now(), 0, 4102444800000)
+    };
+  }
+  function normalizeCodeSnippet(raw, seen = new Set()) {
+    if (!raw || typeof raw !== "object") return null;
+    const body = str(raw.body, 50000);
+    if (!body.trim()) return null;
+    return { id: cleanId(raw.id, "snippet", seen), title: str(raw.title, 160, "Snippet") || "Snippet",
+      language: str(raw.language, 40, "text") || "text", body, favorite: bool(raw.favorite),
+      createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000) };
+  }
+  function codeProjectTemplate(kind) {
+    const templates = {
+      web: { name: "Web App", description: "Dependency-free web application starter.", files: [
+        { path: "index.html", content: "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Web App</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <main>\n    <h1>Web App</h1>\n    <button id=\"action\" type=\"button\">Run</button>\n    <p id=\"output\" aria-live=\"polite\"></p>\n  </main>\n  <script src=\"app.js\" defer></script>\n</body>\n</html>\n" },
+        { path: "style.css", content: ":root{color-scheme:dark;font-family:system-ui,sans-serif}\nbody{margin:0;background:#0b0b0f;color:#f7f3e8}\nmain{max-width:760px;margin:auto;padding:32px 20px}\nbutton{min-height:44px;padding:10px 18px;border-radius:12px}\n" },
+        { path: "app.js", content: "\"use strict\";\nconst output = document.querySelector(\"#output\");\ndocument.querySelector(\"#action\").addEventListener(\"click\", () => {\n  output.textContent = \"Ready.\";\n});\n" },
+        { path: "README.md", content: "# Web App\n\nOpen `index.html` through a local static server.\n" },
+        { path: "tests/app.test.mjs", content: "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\n\ntest(\"starter works\", () => assert.equal(1 + 1, 2));\n" }
+      ]},
+      node: { name: "Node Service", description: "Small Node.js service starter with tests.", files: [
+        { path: "package.json", content: "{\n  \"name\": \"node-service\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"start\": \"node src/index.js\", \"test\": \"node --test\" }\n}\n" },
+        { path: "src/index.js", content: "export function greet(name = \"world\") {\n  return `Hello, ${name}.`;\n}\n\nif (import.meta.url === `file://${process.argv[1]}`) console.log(greet());\n" },
+        { path: "tests/index.test.mjs", content: "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { greet } from \"../src/index.js\";\n\ntest(\"greet\", () => assert.equal(greet(\"A.R.J\"), \"Hello, A.R.J.\"));\n" },
+        { path: "README.md", content: "# Node Service\n\nRun `npm test`.\n" }
+      ]},
+      python: { name: "Python Tool", description: "Python command-line tool starter with tests.", files: [
+        { path: "main.py", content: "def greet(name: str = \"world\") -> str:\n    return f\"Hello, {name}.\"\n\nif __name__ == \"__main__\":\n    print(greet())\n" },
+        { path: "tests/test_main.py", content: "from main import greet\n\ndef test_greet():\n    assert greet(\"A.R.J\") == \"Hello, A.R.J.\"\n" },
+        { path: "README.md", content: "# Python Tool\n\nRun `python main.py`.\n" }
+      ]},
+      blank: { name: "Untitled Project", description: "", files: [{ path: "README.md", content: "# Untitled Project\n" }] }
+    };
+    const template = templates[kind] || templates.blank;
+    return normalizeCodeProject({ ...template, source: "template", files: template.files.map((file) => ({ ...file, draft: file.content })) });
+  }
+  function codeOutline(path, content) {
+    const language = codeLanguage(path); const symbols = []; const lines = String(content || "").split(/\r?\n/).slice(0, 20000);
+    const patterns = [
+      /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/,
+      /^\s*(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/,
+      /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/,
+      /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/,
+      /^\s*(?:public|private|protected|static|final|\s)+[\w<>\[\]]+\s+([A-Za-z_]\w*)\s*\(/,
+      /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/,
+      /^\s*(?:pub\s+)?fn\s+([A-Za-z_]\w*)/,
+      /^(#{1,6})\s+(.+)$/
+    ];
+    lines.forEach((line, index) => {
+      for (const pattern of patterns) {
+        const match = pattern.exec(line);
+        if (match) { symbols.push({ name: (match[2] || match[1]).trim().slice(0, 160), line: index + 1, kind: language === "markdown" ? "heading" : "symbol" }); break; }
+      }
+    });
+    return symbols.slice(0, 500);
+  }
+  function codeSearch(project, query, options = {}) {
+    const clean = normalizeCodeProject(project); const q = str(query, 500);
+    if (!clean || !q) return [];
+    let regex;
+    try { regex = new RegExp(options.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "g" : "gi"); }
+    catch { throw new Error("Search pattern is invalid."); }
+    const results = [];
+    for (const file of clean.files) {
+      const lines = file.draft.split(/\r?\n/);
+      lines.forEach((line, index) => {
+        regex.lastIndex = 0;
+        if (regex.test(line) && results.length < 500) results.push({ fileId: file.id, path: file.path, line: index + 1, preview: line.trim().slice(0, 300) });
+      });
+      if (results.length >= 500) break;
+    }
+    return results;
+  }
+  function codeReplace(project, query, replacement, options = {}) {
+    const clean = normalizeCodeProject(project); const q = str(query, 500);
+    if (!clean || !q) return { project: clean, replacements: 0 };
+    let regex;
+    try { regex = new RegExp(options.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "g" : "gi"); }
+    catch { throw new Error("Search pattern is invalid."); }
+    let replacements = 0;
+    for (const file of clean.files) {
+      if (options.fileId && file.id !== options.fileId) continue;
+      file.draft = file.draft.replace(regex, (...args) => { replacements++; return options.regex ? String(replacement).replace(/\$(\d+)/g, (_m, n) => args[Number(n)] || "") : String(replacement); });
+    }
+    clean.updatedAt = Date.now();
+    return { project: clean, replacements };
+  }
+  function diffLines(before, after, maxLines = 2000) {
+    const a = String(before || "").split(/\r?\n/).slice(0, maxLines);
+    const b = String(after || "").split(/\r?\n/).slice(0, maxLines);
+    const dp = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+    for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i+1][j+1] + 1 : Math.max(dp[i+1][j], dp[i][j+1]);
+    const rows = []; let i = 0, j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) rows.push({ type: "same", beforeLine: i+1, afterLine: j+1, text: a[i++] }), j++;
+      else if (dp[i+1][j] >= dp[i][j+1]) rows.push({ type: "remove", beforeLine: i+1, afterLine: null, text: a[i++] });
+      else rows.push({ type: "add", beforeLine: null, afterLine: j+1, text: b[j++] });
+    }
+    while (i < a.length) rows.push({ type: "remove", beforeLine: i+1, afterLine: null, text: a[i++] });
+    while (j < b.length) rows.push({ type: "add", beforeLine: null, afterLine: j+1, text: b[j++] });
+    return { rows, additions: rows.filter((r) => r.type === "add").length, removals: rows.filter((r) => r.type === "remove").length,
+      truncated: String(before || "").split(/\r?\n/).length > maxLines || String(after || "").split(/\r?\n/).length > maxLines };
+  }
+  function extractCodeProposal(text) {
+    const source = str(text, LIMITS.text);
+    const fences = [...source.matchAll(/```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g)];
+    if (!fences.length) return null;
+    const largest = fences.sort((a,b) => b[2].length - a[2].length)[0];
+    return { language: largest[1] || "text", content: largest[2].replace(/\n$/, "").slice(0, LIMITS.codeFileChars) };
+  }
+  function redactCodeSecrets(text) {
+    return String(text || "")
+      .replace(/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b/g, "[redacted-secret]")
+      .replace(/((?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*)["'][^"']+["']/gi, "$1\"[redacted-secret]\"");
+  }
+  function codeContext(project, activeFileId, mode = "active", maxChars = 60000) {
+    const clean = normalizeCodeProject(project); if (!clean) return "";
+    const active = clean.files.find((f) => f.id === activeFileId) || clean.files[0];
+    let files = mode === "project" ? clean.files : mode === "open" ? clean.files.filter((f) => clean.openFileIds.includes(f.id)) : active ? [active] : [];
+    files = files.filter((f) => !isSecretCodePath(f.path));
+    let output = `Project: ${clean.name}\nFiles:\n${clean.files.map((f) => `- ${f.path}${isSecretCodePath(f.path) ? " (secret file excluded)" : ""}`).join("\n")}\n`;
+    for (const file of files) {
+      const chunk = `\n--- ${file.path} (${file.language}) ---\n${redactCodeSecrets(file.draft)}\n`;
+      if (output.length + chunk.length > maxChars) { output += `\n--- ${file.path} truncated for context limit ---\n${redactCodeSecrets(file.draft).slice(0, Math.max(0, maxChars - output.length))}`; break; }
+      output += chunk;
+    }
+    return output.slice(0, maxChars);
+  }
+  function commandRisk(command) {
+    const text = String(command || "").trim();
+    if (!text) return { level: "unknown", reasons: ["Command is empty."] };
+    const rules = [
+      [/\b(rm\s+-rf|mkfs|dd\s+if=|format\s+[a-z]:|del\s+\/[sq])/i, "Destructive filesystem operation."],
+      [/\b(sudo|chmod\s+777|chown\s+-R)\b/i, "Elevated or broad permission change."],
+      [/\b(curl|wget)\b.*\|\s*(sh|bash|powershell)/i, "Downloads and executes remote code."],
+      [/\bgit\s+(push|reset\s+--hard|clean\s+-f)/i, "Can publish or discard repository work."],
+      [/\b(npm|pnpm|yarn|pip|gem|cargo)\s+(install|add)\b/i, "Installs third-party code."],
+      [/\b(deploy|publish|release)\b/i, "May publish or deploy software."]
+    ];
+    const reasons = rules.filter(([pattern]) => pattern.test(text)).map(([, reason]) => reason);
+    return { level: reasons.length ? (reasons.some((r) => /Destructive|remote code/.test(r)) ? "critical" : "high") : "normal", reasons };
+  }
+  function commandPlan(project, goal = "") {
+    const clean = normalizeCodeProject(project); if (!clean) return [];
+    const paths = new Set(clean.files.map((f) => f.path));
+    const steps = [];
+    const add = (title, command, purpose) => steps.push({ title, command, purpose, risk: commandRisk(command) });
+    if (paths.has("package.json")) {
+      let scripts = {};
+      try { scripts = JSON.parse(clean.files.find((f) => f.path === "package.json").draft).scripts || {}; } catch { /* Invalid package file is reported by editor. */ }
+      add("Install dependencies", "npm install", "Install declared Node.js dependencies.");
+      if (scripts.test) add("Run tests", "npm test", "Run the project test script.");
+      if (scripts.build) add("Build", "npm run build", "Run the project build script.");
+      if (scripts.start) add("Start", "npm start", "Start the project locally.");
+      if (scripts.lint) add("Lint", "npm run lint", "Run static checks.");
+    }
+    if ([...paths].some((p) => p.endsWith(".py"))) { add("Run Python tests", "python -m pytest", "Run Python tests if pytest is installed."); add("Compile check", "python -m compileall .", "Check Python syntax without running the app."); }
+    if (paths.has("Cargo.toml")) { add("Rust tests", "cargo test", "Compile and run Rust tests."); add("Rust build", "cargo build --release", "Build an optimized Rust binary."); }
+    if (paths.has("go.mod")) { add("Go tests", "go test ./...", "Run all Go package tests."); add("Go vet", "go vet ./...", "Run Go static checks."); }
+    if (!steps.length) add("Inspect project", "git status --short", "Review local changes before choosing a build command.");
+    if (goal) steps.unshift({ title: "Goal", command: "", purpose: str(goal, 1000), risk: commandRisk("") });
+    return steps.slice(0, 30);
+  }
+  function parseGitHubRepoUrl(value) {
+    try {
+      const url = new URL(str(value, 2048));
+      if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com") throw new Error("Enter a public https://github.com/owner/repository URL.");
+      const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+      if (parts.length < 2 || !/^[A-Za-z0-9_.-]+$/.test(parts[0]) || !/^[A-Za-z0-9_.-]+$/.test(parts[1].replace(/\.git$/, ""))) throw new Error("GitHub owner or repository name is invalid.");
+      let branch = "HEAD", path = "";
+      if (parts[2] === "tree" || parts[2] === "blob") { branch = parts[3] || "HEAD"; path = parts.slice(4).join("/"); }
+      if (!/^[A-Za-z0-9_.\/-]+$/.test(branch) || branch.includes("..")) throw new Error("GitHub branch is invalid.");
+      return { owner: parts[0], repo: parts[1].replace(/\.git$/, ""), branch, path: normalizeCodePath(path),
+        apiTreeUrl: `https://api.github.com/repos/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1].replace(/\.git$/, ""))}/git/trees/${encodeURIComponent(branch)}?recursive=1` };
+    } catch (error) { throw error instanceof Error && /GitHub|Enter/.test(error.message) ? error : new Error("Enter a public https://github.com/owner/repository URL."); }
+  }
+  function selectGitHubTree(tree, basePath = "") {
+    const entries = Array.isArray(tree) ? tree : [];
+    const prefix = basePath ? `${basePath.replace(/\/$/, "")}/` : "";
+    let total = 0; const selected = [];
+    for (const entry of entries) {
+      if (!entry || entry.type !== "blob") continue;
+      const path = normalizeCodePath(entry.path);
+      const size = Number(entry.size) || 0;
+      if (!path || (prefix && !path.startsWith(prefix)) || !isCodeTextPath(path) || isSecretCodePath(path)) continue;
+      if (size > LIMITS.codeFileChars || total + size > LIMITS.codeProjectChars) continue;
+      total += size; selected.push({ path: prefix ? path.slice(prefix.length) : path, sourcePath: path, size, sha: str(entry.sha, 100) });
+      if (selected.length >= LIMITS.codeFilesPerProject) break;
+    }
+    return selected;
+  }
+  function exportCodeProject(project) {
+    const clean = normalizeCodeProject(project);
+    if (!clean) throw new Error("Project is invalid.");
+    return { app: "AgentForge", type: "code-project", version: 1, exportedAt: new Date().toISOString(),
+      project: { ...clean, checkpoints: [], log: [], files: clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: f.draft })) } };
+  }
+  function parseCodeProjectImport(text) {
+    if (typeof text !== "string" || text.length > LIMITS.importBytes) throw new Error("Project import is too large.");
+    let parsed; try { parsed = JSON.parse(text); } catch { throw new Error("Project import is not valid JSON."); }
+    const raw = parsed && parsed.type === "code-project" ? parsed.project : parsed;
+    const project = normalizeCodeProject(raw);
+    if (!project || !project.files.length) throw new Error("Project import contains no supported text files.");
+    project.id = id("code-project"); project.source = "import";
+    for (const file of project.files) { file.id = id("code-file"); file.draft = file.content; }
+    project.openFileIds = project.files[0] ? [project.files[0].id] : [];
+    project.activeFileId = project.openFileIds[0] || "";
+    return project;
+  }
+  const CRC_TABLE = (() => { const table = new Uint32Array(256); for (let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;table[n]=c>>>0;} return table; })();
+  function crc32(bytes) { let crc = 0xffffffff; for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8); return (crc ^ 0xffffffff) >>> 0; }
+  function createStoredZip(files) {
+    const encoder = new TextEncoder(); const chunks = []; const central = []; let offset = 0;
+    const u16 = (n) => new Uint8Array([n & 255, (n >>> 8) & 255]);
+    const u32 = (n) => new Uint8Array([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
+    for (const file of arr(files, LIMITS.codeFilesPerProject)) {
+      const path = normalizeCodePath(file.path); if (!path || isSecretCodePath(path)) continue;
+      const name = encoder.encode(path); const data = encoder.encode(str(file.content, LIMITS.codeFileChars)); const crc = crc32(data);
+      const local = [u32(0x04034b50),u16(20),u16(0x0800),u16(0),u16(0),u16(0),u32(crc),u32(data.length),u32(data.length),u16(name.length),u16(0),name,data];
+      const localSize = local.reduce((sum, part) => sum + part.length, 0);
+      chunks.push(...local);
+      central.push(u32(0x02014b50),u16(20),u16(20),u16(0x0800),u16(0),u16(0),u16(0),u32(crc),u32(data.length),u32(data.length),u16(name.length),u16(0),u16(0),u16(0),u16(0),u32(0),u32(offset),name);
+      offset += localSize;
+    }
+    const centralSize = central.reduce((sum, part) => sum + part.length, 0);
+    const count = central.filter((part) => part.length === 4 && part[0] === 0x50 && part[1] === 0x4b && part[2] === 0x01 && part[3] === 0x02).length;
+    chunks.push(...central,u32(0x06054b50),u16(0),u16(0),u16(count),u16(count),u32(centralSize),u32(offset),u16(0));
+    const total = chunks.reduce((sum, part) => sum + part.length, 0); const out = new Uint8Array(total); let pos = 0;
+    for (const chunk of chunks) { out.set(chunk, pos); pos += chunk.length; }
+    return out;
+  }
+  async function parseZipProject(buffer, name = "Imported ZIP") {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (bytes.length > LIMITS.importBytes) throw new Error("ZIP import is too large.");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 66000); i--) if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error("ZIP central directory was not found.");
+    const count = view.getUint16(eocd + 10, true); const centralOffset = view.getUint32(eocd + 16, true);
+    if (count > LIMITS.codeFilesPerProject * 2) throw new Error("ZIP contains too many entries.");
+    const decoder = new TextDecoder(); const files = []; let pos = centralOffset; let total = 0;
+    for (let index = 0; index < count; index++) {
+      if (pos + 46 > bytes.length || view.getUint32(pos, true) !== 0x02014b50) throw new Error("ZIP central directory is invalid.");
+      const method = view.getUint16(pos + 10, true); const compressedSize = view.getUint32(pos + 20, true);
+      const size = view.getUint32(pos + 24, true); const nameLength = view.getUint16(pos + 28, true);
+      const extraLength = view.getUint16(pos + 30, true); const commentLength = view.getUint16(pos + 32, true);
+      const localOffset = view.getUint32(pos + 42, true);
+      const rawPath = decoder.decode(bytes.slice(pos + 46, pos + 46 + nameLength));
+      const path = normalizeCodePath(rawPath);
+      pos += 46 + nameLength + extraLength + commentLength;
+      if (!path || rawPath.endsWith("/") || !isCodeTextPath(path) || isSecretCodePath(path) || size > LIMITS.codeFileChars) continue;
+      if (total + size > LIMITS.codeProjectChars || files.length >= LIMITS.codeFilesPerProject) break;
+      if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) throw new Error("ZIP local header is invalid.");
+      const localNameLength = view.getUint16(localOffset + 26, true); const localExtraLength = view.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+      const compressed = bytes.slice(dataStart, dataStart + compressedSize);
+      let data;
+      if (method === 0) data = compressed;
+      else if (method === 8 && typeof DecompressionStream !== "undefined") {
+        const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+        data = new Uint8Array(await new Response(stream).arrayBuffer());
+      } else continue;
+      if (data.length !== size || data.includes(0)) continue;
+      total += size; files.push({ path, content: decoder.decode(data), draft: decoder.decode(data) });
+    }
+    const project = normalizeCodeProject({ name: str(name, 120, "Imported ZIP"), source: "import", files });
+    if (!project || !project.files.length) throw new Error("ZIP contains no supported text files within the safety limits.");
+    return project;
+  }
+
   function defaultState() {
     const provider = normalizeProvider({ id: "provider-demo", name: "Demo / Connection Test", type: "demo", model: "demo" });
     const agents = [
@@ -292,8 +637,8 @@
     ].map((a) => normalizeAgent(a, new Set(), new Set([provider.id])));
     return {
       version: 1, providers: [provider], agents,
-      conversations: [], memories: [], documents: [], tasks: [], workflows: [], mcpServers: [], mediaJobs: [], mediaAssets: [], prompts: [], promptHistory: [],
-      activity: [], settings: { activeAgentId: agents[0].id, activeConversationId: "", theme: "dark", requireToolApproval: true },
+      conversations: [], memories: [], documents: [], tasks: [], workflows: [], mcpServers: [], mediaJobs: [], mediaAssets: [], prompts: [], promptHistory: [], codeProjects: [codeProjectTemplate("web")], codeSnippets: [],
+      activity: [], settings: { activeAgentId: agents[0].id, activeConversationId: "", theme: "dark", requireToolApproval: true, activeCodeProjectId: "", codeWrap: false, codeFontSize: 14, codeTabSize: 2 },
       usage: { requests: 0, estimatedTokens: 0, toolCalls: 0 }
     };
   }
@@ -324,6 +669,8 @@
       mediaAssets: arr(raw.mediaAssets, 5000).map((a) => normalizeMediaAsset(a, seen())).filter(Boolean).slice(0, LIMITS.mediaAssets),
       prompts: arr(raw.prompts, 5000).map((prompt) => normalizePrompt(prompt, seen())).filter(Boolean).slice(0, LIMITS.prompts),
       promptHistory: arr(raw.promptHistory, LIMITS.promptHistory).map((item) => item && typeof item === "object" ? { id: cleanId(item.id, "prompt-use", seen()), promptId: str(item.promptId, 100), title: str(item.title, 200), target: str(item.target, 40), createdAt: num(item.createdAt, Date.now(), 0, 4102444800000) } : null).filter(Boolean),
+      codeProjects: (() => { const seenProjects = new Set(); const projects = arr(raw.codeProjects, 100).map((p) => normalizeCodeProject(p, seenProjects)).filter(Boolean).slice(0, LIMITS.codeProjects); return projects.length ? projects : fallback.codeProjects; })(),
+      codeSnippets: arr(raw.codeSnippets, 2000).map((s) => normalizeCodeSnippet(s, seen())).filter(Boolean).slice(0, LIMITS.codeSnippets),
       activity: arr(raw.activity, LIMITS.activity).map((a) => a && typeof a === "object" ? {
         id: cleanId(a.id, "activity", seen()), type: str(a.type, 60, "info"),
         message: str(a.message, 1000), createdAt: num(a.createdAt, Date.now(), 0, 4102444800000)
@@ -332,7 +679,11 @@
         activeAgentId: agentSet.has(settings.activeAgentId) ? settings.activeAgentId : agents[0].id,
         activeConversationId: conversations.some((c) => c.id === settings.activeConversationId) ? settings.activeConversationId : "",
         theme: settings.theme === "light" ? "light" : "dark",
-        requireToolApproval: bool(settings.requireToolApproval, true)
+        requireToolApproval: bool(settings.requireToolApproval, true),
+        activeCodeProjectId: str(settings.activeCodeProjectId, 100),
+        codeWrap: bool(settings.codeWrap, false),
+        codeFontSize: Math.round(num(settings.codeFontSize, 14, 11, 22)),
+        codeTabSize: [2,4].includes(settings.codeTabSize) ? settings.codeTabSize : 2
       },
       usage: {
         requests: Math.round(num(raw.usage && raw.usage.requests, 0, 0, 1e9)),
@@ -345,6 +696,7 @@
     const clean = normalizeState(state);
     for (const provider of clean.providers) provider.apiKey = "";
     for (const server of clean.mcpServers) server.authHeader = "";
+    for (const project of clean.codeProjects) { project.files = project.files.filter((f) => !isSecretCodePath(f.path)); project.checkpoints = []; project.log = []; }
     return { app: "AgentForge", exportedAt: new Date().toISOString(), version: 1, state: clean };
   }
   function parseImport(text) {
@@ -355,6 +707,7 @@
     const state = normalizeState(raw);
     for (const provider of state.providers) provider.apiKey = "";
     for (const server of state.mcpServers) server.authHeader = "";
+    for (const project of state.codeProjects) project.files = project.files.filter((f) => !isSecretCodePath(f.path));
     return state;
   }
   function tokens(text) {
@@ -565,6 +918,10 @@
     defaultState, exportState, parseImport, tokens, searchMemories, chunkText, searchDocuments,
     calculate, transformText, parseSse, validateJsonRpc, McpClient, estimateTokens, demoReply,
     validMediaUrl, normalizeMediaJob, normalizeMediaAsset, mediaCapabilities, validateMediaResponse,
-    normalizePrompt, promptVariables, fillPrompt, searchPrompts, exportPrompts, parsePromptImport
+    normalizePrompt, promptVariables, fillPrompt, searchPrompts, exportPrompts, parsePromptImport,
+    normalizeCodePath, codeLanguage, isCodeTextPath, isSecretCodePath, normalizeCodeFile, normalizeCodeProject,
+    normalizeCodeSnippet, codeProjectTemplate, codeOutline, codeSearch, codeReplace, diffLines,
+    extractCodeProposal, redactCodeSecrets, codeContext, commandRisk, commandPlan, parseGitHubRepoUrl,
+    selectGitHubTree, exportCodeProject, parseCodeProjectImport, crc32, createStoredZip, parseZipProject
   };
 });

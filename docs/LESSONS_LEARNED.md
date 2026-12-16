@@ -49,3 +49,12 @@ Tests cover hostile stored/imported data, secret exclusion, URL policy, calculat
 - Keep the complete guide both in GitHub (`GUIDE.md`) and inside the app.
 - Give each app a distinct menu/animation character when needed so apps do not feel repetitive.
 - Record approved rules and lessons learned, then reuse them in later apps.
+
+## Code Studio
+
+- Depth matters more than feature-count theater: AI edits require diff review, checkpoints, undo, and an explicit Save boundary.
+- Draft autosave and saved content are separate states. This gives crash recovery without pretending every keystroke is a committed save.
+- Import is a trust boundary. Validate paths, sizes, counts, binary content, and secret-like files before data reaches storage or AI context.
+- Browser/Android command execution must not be simulated. Plan and risk-score locally; execute only through an approved MCP server or the user's own terminal.
+- A dependency-free editor keeps CSP, offline behavior, bundle size, and platform consistency, but it is not a language-server IDE and must be described honestly.
+- Large-project performance needs caps and pagination in explorer, search, syntax preview, outline, and diff rendering.

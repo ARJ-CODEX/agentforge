@@ -3,7 +3,7 @@
 ![AgentForge icon](icon.svg)
 
 
-AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, and PWA use. It combines specialist agents, persistent memory, a local knowledge base, tasks, workflows, built-in tools, remote MCP tools, and a Create studio for image, video, audio, and written content generation.
+AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, and PWA use. It combines specialist agents, persistent memory, a local knowledge base, tasks, workflows, Code Studio, built-in tools, remote MCP tools, and a Create studio for image, video, audio, and written content generation.
 
 ## Features
 
@@ -16,6 +16,7 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 - Local document knowledge base with passage search
 - Conversations with cancellation and local history
 - Tasks and repeatable multi-step workflows
+- Code Studio with local projects, multi-file tabs, syntax preview, outline, search/replace, snippets, checkpoints, JSON/ZIP import-export, public GitHub import, AI explain/refactor/fix/test/review, diff Apply/Reject, command planning, and approved MCP execution
 - Safe built-in calculator, date/time, text tools, and quick memory
 - Remote MCP client over Streamable HTTP with tool discovery, approval, timeouts, and cancellation
 - Create studio with prompt templates, negative prompts, size, aspect ratio, duration, voice, and format controls
@@ -24,6 +25,14 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 - Clear menus, Back and Close controls, Escape handling, and browser history navigation
 - Unsaved-change confirmation only when information could be lost
 - No external JavaScript dependencies or CDN assets
+
+## Code Studio
+
+Code Studio is a local, dependency-free coding workspace. It supports Web, Node, Python, and blank templates; multi-file editing with autosaved drafts and explicit Save; syntax preview and outline; project search/replace; snippets; checkpoints; JSON and ZIP import/export; and read-only public GitHub repository import with size and secret-path limits.
+
+AI coding uses the configured provider and selected context. Refactor, fix, and test results are proposals that must be reviewed in a diff before applying. Browser and Android never execute shell commands silently: the command planner risk-scores commands, and execution requires an explicitly approved MCP tool call on a connected server.
+
+Code Studio does not claim to be a full language-server IDE. It has no debugger, integrated terminal, semantic IntelliSense, private GitHub import, or Git push.
 
 ## Create studio
 

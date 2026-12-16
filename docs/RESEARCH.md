@@ -75,3 +75,30 @@ Decisions:
 - No framework, CDN, or polling is used.
 - Search and storage writes are debounced; large lists are paginated; caches and histories are bounded.
 - Remote content is rendered through text nodes, with a restrictive Content Security Policy.
+
+## Code Studio research and decisions
+
+Sources reviewed before implementation:
+
+- Visual Studio Code and Monaco accessibility/keyboard guidance: command discovery, find/replace, outline, tab trapping concerns, and keyboard-first operation.
+- Visual Studio Code AI edit review patterns: pending changes, inline/multi-file diffs, keep/undo per change, checkpoints, and explicit approval before commands.
+- GitHub REST API repository contents and Git Trees documentation: recursive trees can be truncated, directory listings are capped, unauthenticated rate limits are low, and file-size limits require explicit caps.
+- OWASP frontend/XSS guidance: render untrusted code and AI output as text, avoid HTML sinks and `eval`, and keep a restrictive Content Security Policy as defense in depth.
+- Capacitor and Electron platform guidance: Android/browser sandboxes cannot launch arbitrary shell processes; desktop execution requires least-privilege IPC or an approved external tool boundary.
+
+Decisions:
+
+- AgentForge uses a dependency-free plain-text editor with line numbers, tabs, syntax preview, outline, search/replace, snippets, checkpoints, and keyboard shortcuts instead of bundling a large editor engine. This preserves offline use, bundle size, CSP, and Android/Windows consistency.
+- AI changes are proposals only. They must pass through a bounded line diff and explicit Apply/Reject review; applying creates a checkpoint and an unsaved draft, never a silent save.
+- GitHub import is public and read-only. It validates owner/repository/branch/path, excludes secret and binary paths, caps file/project sizes, reports truncated trees, and supports cancellation.
+- ZIP export uses stored entries generated locally. ZIP import validates paths, entry counts, sizes, binary content, and secret paths; deflated entries use the platform `DecompressionStream` when available.
+- The command planner explains and risk-scores commands but does not execute them in browser/Android. Execution is available only through a user-connected MCP server after explicit approval, with output stored in the project log.
+- Secret-like files are excluded from AI context, project export, ZIP export, and full backup export. Likely inline secrets are redacted from AI context.
+- Large projects are bounded and paginated in the explorer/search/diff views. Drafts autosave locally, while Save remains an explicit saved-version boundary so Back can ask only when unsaved drafts exist.
+
+Known limitations:
+
+- This is not a full language-server IDE: no semantic IntelliSense, debugger, integrated terminal, Git commit/push, or arbitrary local execution.
+- Syntax highlighting is a safe preview tokenizer, not a complete parser for every language.
+- GitHub import does not authenticate, so private repositories and high-volume imports are intentionally unsupported.
+- Browser storage quotas limit total local project size; export JSON/ZIP backups for large work.

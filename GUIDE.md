@@ -40,32 +40,45 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 - Review every MCP tool call and approve it before execution.
 - Desktop `stdio` MCP servers need a bridge that exposes them through Streamable HTTP; they cannot run directly inside Android or a browser sandbox.
 
-## 8. Create studio
+## 8. Code Studio
+- Open **Code Studio** from the main menu. Create a Web, Node, Python, or blank project, or import text files, a JSON bundle, a ZIP project, or a public GitHub repository.
+- Use Explorer to filter folders/files, Quick Open (`Ctrl/Cmd+P`), tabs, line numbers, syntax preview, outline, snippets, and checkpoints.
+- Drafts autosave locally for crash recovery. **Save** (`Ctrl/Cmd+S`) marks the saved version. Back asks Save/Discard/Stay only when unsaved drafts exist.
+- Search and replace across the active file or whole project. Review the count and checkpoint before project-wide replacement.
+- AI actions include Explain, Refactor, Fix bugs, Generate tests, and Review. Choose active-file, open-files, or capped whole-project context. Secret files are excluded and likely inline secrets are redacted.
+- Refactor, fix, and test proposals appear as a diff. Nothing is applied until you choose **Apply proposal**; applying creates a checkpoint and an unsaved draft. Use Undo/Redo or restore a checkpoint if needed.
+- Export a project as JSON or ZIP. Secret-like files are excluded. Import validates paths, sizes, binary content, and entry counts.
+- The command planner suggests and risk-scores commands from project files. Browser and Android do not execute shell commands. Copy a command to your own terminal, or send it to a connected MCP tool only after explicit approval; output appears in the project log.
+- Code Studio is not a full language-server IDE: it has no debugger, integrated terminal, semantic IntelliSense, or Git push. Use checkpoints and exports as backups.
+
+## 9. Create studio
 - Generate images, video jobs, audio, and written content through configured APIs.
 - Use templates, negative prompts, size, aspect ratio, duration, voice, and format controls where supported.
 - Track progress in the queue; cancel or retry jobs.
 - Preview, play, inspect metadata, download, or export finished media.
 - If a provider does not support a media type, AgentForge reports that honestly instead of creating fake output.
 
-## 9. Backup and data safety
+## 10. Backup and data safety
 - Export a backup before major changes or device migration.
 - Exports exclude API keys and MCP authorization headers.
 - Import only backups you trust; imported data is validated and capped.
 - Delete local data from settings when you want a clean workspace.
 
-## 10. Navigation
+## 11. Navigation
 - Use the menu, Back, and Close controls.
 - Escape closes panels where supported.
 - AgentForge asks before discarding unsaved information only when data could be lost.
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 - **Provider error:** check URL, model name, key permissions, quota, and network access.
 - **Ollama not reachable:** confirm Ollama is running and the device can reach the computer on the same network.
 - **MCP error:** confirm the server supports Streamable HTTP and check authorization headers.
+- **Code import rejected:** use supported text files within size limits; secret, binary, and path-traversal entries are excluded.
+- **GitHub import failed:** confirm the repository is public and try again later if the unauthenticated rate limit was reached.
 - **Media unsupported:** choose a provider/model that supports that media endpoint.
 - **Storage warning:** export a backup, remove large media/history, then retry.
 
-## 12. Platform notes
+## 13. Platform notes
 - Web/PWA works offline after the first successful load.
 - Android release signing requires the owner's stable keystore.
 - Windows builds are unsigned unless the owner supplies a code-signing certificate.
