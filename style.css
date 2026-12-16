@@ -59,7 +59,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .icon-button{background:rgba(255,255,255,.05);color:var(--text);width:44px;padding:0;font-size:1.15rem}
 button:active{transform:scale(.97)}
 button:disabled{opacity:.5;cursor:not-allowed;transform:none}
-.compact{min-height:40px;padding:8px 13px}
+.compact{min-height:44px;padding:8px 13px}
 label{display:grid;gap:7px;font-weight:650;margin:13px 0}
 input,select,textarea{width:100%;min-height:44px;border:1px solid rgba(255,255,255,.16);border-radius:13px;background:#0f0f15;color:var(--text);padding:11px 13px}
 textarea{min-height:110px;resize:vertical;line-height:1.5}
@@ -104,7 +104,7 @@ input[type="checkbox"]{width:22px;min-height:22px;accent-color:var(--gold)}
 .mobile-only{display:none}
 .search{margin-bottom:16px}
 details{border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:13px;background:rgba(255,255,255,.03)}
-summary{cursor:pointer;font-weight:750;min-height:32px}
+summary{cursor:pointer;font-weight:750;min-height:44px;display:flex;align-items:center}
 @media (max-width:900px){
   .app{grid-template-columns:1fr}
   .sidebar{position:fixed;left:0;top:0;width:min(300px,86vw);transform:translateX(-105%);transition:transform .3s var(--ease);box-shadow:var(--shadow)}
@@ -138,16 +138,16 @@ summary{cursor:pointer;font-weight:750;min-height:32px}
 .code-layout{display:grid;grid-template-columns:300px minmax(0,1fr) 390px;gap:16px;align-items:start}
 .code-panel{min-width:0;max-height:calc(100dvh - 205px);overflow:auto;scrollbar-gutter:stable;animation:code-panel-in .3s var(--ease)}
 @keyframes code-panel-in{from{opacity:.35;transform:translateY(8px)}to{opacity:1;transform:none}}
-.code-tree{display:grid;gap:4px;margin-top:12px}.code-folder,.code-file{width:100%;min-height:42px;border:1px solid transparent;border-radius:11px;background:transparent;color:var(--text);text-align:left;padding:8px 10px;transition:background .16s,transform .16s var(--ease)}
+.code-tree{display:grid;gap:4px;margin-top:12px}.code-folder,.code-file{width:100%;min-height:44px;border:1px solid transparent;border-radius:11px;background:transparent;color:var(--text);text-align:left;padding:8px 10px;transition:background .16s,transform .16s var(--ease)}
 .code-folder{color:var(--gold-2);font-weight:800}.code-file{display:grid;gap:2px;padding-left:22px}.code-file:hover,.code-folder:hover{background:rgba(212,175,55,.1);transform:translateX(2px)}
 .code-file[aria-current="true"]{background:linear-gradient(135deg,rgba(212,175,55,.2),rgba(217,4,41,.12));border-color:var(--line)}
 .code-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.code-file-meta{color:var(--muted);font-size:.76rem}
 .code-tabs{display:flex;gap:6px;overflow:auto;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .code-tab{display:flex;align-items:center;border:1px solid rgba(255,255,255,.1);border-radius:12px 12px 4px 4px;background:rgba(255,255,255,.04);overflow:hidden;flex:0 0 auto;transition:transform .16s var(--ease),background .16s}
 .code-tab.active{background:rgba(212,175,55,.16);border-color:var(--gold);transform:translateY(-1px)}
-.code-tab-main,.code-tab-close{min-height:42px;border:0;background:transparent;color:var(--text);padding:8px 10px}.code-tab-close{color:var(--muted)}
+.code-tab-main,.code-tab-close{min-height:44px;min-width:44px;border:0;background:transparent;color:var(--text);padding:8px 10px}.code-tab-close{color:var(--muted)}
 .code-toolbar,.code-editor-settings{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.code-toolbar .muted{flex:1 1 260px}
-.code-editor-settings label{margin:0}.code-editor-settings select{min-height:40px;padding:7px 10px}
+.code-editor-settings label{margin:0}.code-editor-settings select{min-height:44px;padding:7px 10px}
 .code-editor-wrap{display:grid;grid-template-columns:58px minmax(0,1fr);border:1px solid rgba(212,175,55,.35);border-radius:16px;overflow:hidden;background:#07070b;box-shadow:inset 0 0 0 1px rgba(0,0,0,.7)}
 .code-lines,.code-editor,.code-syntax{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;line-height:1.55;tab-size:2}
 .code-lines{margin:0;padding:14px 10px;text-align:right;color:#8f8878;background:rgba(212,175,55,.06);overflow:hidden;height:min(62dvh,720px);user-select:none}
@@ -170,9 +170,9 @@ summary{cursor:pointer;font-weight:750;min-height:32px}
 }
 
 /* In-app guide (kept in stylesheet for strict CSP). */
-.arj-guide-button{position:fixed;right:16px;bottom:16px;z-index:9998;min-height:44px;padding:0 18px;border:1px solid #d4af37;border-radius:18px 18px 18px 4px;background:#08080b;color:#f2c94c;font:700 15px system-ui;box-shadow:0 10px 30px rgba(0,0,0,.6);cursor:pointer;transition:transform .18s ease,background .18s ease}
+.arj-guide-button{position:fixed;right:16px;bottom:16px;z-index:40;min-height:44px;padding:0 18px;border:1px solid #d4af37;border-radius:18px 18px 18px 4px;background:#08080b;color:#f2c94c;font:700 15px system-ui;box-shadow:0 10px 30px rgba(0,0,0,.6);cursor:pointer;transition:transform .18s ease,background .18s ease}
 .arj-guide-button:hover{transform:translateY(-2px);background:#160006}
-.arj-guide-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.8);display:grid;place-items:center;padding:16px}
+.arj-guide-backdrop{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.8);display:grid;place-items:center;padding:16px}
 .arj-guide-panel{width:min(760px,100%);max-height:min(88vh,900px);overflow:auto;background:#0b0b10;color:#f5f0df;border:1px solid #d4af37;border-radius:20px;padding:20px;box-shadow:0 24px 70px #000;animation:arjGuideIn .28s cubic-bezier(.2,.9,.2,1)}
 @keyframes arjGuideIn{from{opacity:0;transform:translateY(12px) scale(.98)}to{opacity:1;transform:none}}
 .arj-guide-head{display:flex;gap:12px;align-items:center;justify-content:space-between;position:sticky;top:-20px;background:#0b0b10;padding:14px 0}
@@ -180,3 +180,27 @@ summary{cursor:pointer;font-weight:750;min-height:32px}
 .arj-guide-body{white-space:pre-wrap;line-height:1.65;font:16px system-ui}
 .code-font-11{font-size:11px}.code-font-12{font-size:12px}.code-font-14{font-size:14px}.code-font-16{font-size:16px}.code-font-18{font-size:18px}.code-font-20{font-size:20px}
 @media(prefers-reduced-motion:reduce){.arj-guide-button,.arj-guide-panel{transition:none;animation:none}}
+
+.choice-message{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.arj-guide-body h2{color:#f3d67b;font-size:1.15rem;margin:22px 0 8px}
+.arj-guide-body h3{color:#f3d67b;font-size:1rem;margin:16px 0 6px}
+.arj-guide-body p{margin:8px 0}
+.arj-guide-body ul,.arj-guide-body ol{margin:8px 0;padding-left:22px}
+.arj-guide-body li{margin:5px 0}
+.arj-guide-body code{background:rgba(212,175,55,.14);border-radius:6px;padding:1px 6px;font-size:.92em}
+html[data-theme="light"]{color-scheme:light;--black:#f6f1e3;--black-2:#fffaf0;--panel:#fffaf0;--panel-2:#f3ead2;--text:#1c1608;--muted:#5c5340;--line:rgba(138,109,29,.35)}
+html[data-theme="light"] body{background:linear-gradient(145deg,#fbf6e9,#f3ead2 55%,#efe3c8)}
+html[data-theme="light"] .sidebar{background:linear-gradient(180deg,rgba(255,250,240,.97),rgba(243,234,210,.97))}
+html[data-theme="light"] .topbar{background:rgba(251,246,233,.88)}
+html[data-theme="light"] .card{background:linear-gradient(160deg,rgba(255,252,245,.98),rgba(246,238,218,.98))}
+html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:#fffdf7;color:var(--text);border-color:rgba(28,22,8,.25)}
+html[data-theme="light"] .message.assistant{background:linear-gradient(160deg,#fffdf7,#f3ead2)}
+html[data-theme="light"] .message.user{color:#fff8ec}
+html[data-theme="light"] .modal{background:linear-gradient(160deg,#fffdf7,#f6eedb)}
+html[data-theme="light"] .toast{background:#fffdf7;color:var(--text)}
+html[data-theme="light"] .code,html[data-theme="light"] .code-diff,html[data-theme="light"] .code-editor-wrap{background:#17130a;color:#f7f3e8}
+html[data-theme="light"] .list-item{background:rgba(28,22,8,.04);color:var(--text);border-color:rgba(28,22,8,.14)}
+html[data-theme="light"] .secondary-button,html[data-theme="light"] .code-panel-tab{background:rgba(212,175,55,.18)}
+html[data-theme="light"] .composer{background:rgba(255,250,240,.96)}
+html[data-theme="light"] .code-studio-head,html[data-theme="light"] .code-project-bar{background:linear-gradient(145deg,rgba(255,252,245,.98),rgba(246,238,218,.98))}
+html[data-theme="light"] .code-folder,html[data-theme="light"] .code-file,html[data-theme="light"] .code-tab-main,html[data-theme="light"] .code-tab-close{color:var(--text)}

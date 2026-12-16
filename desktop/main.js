@@ -1,6 +1,8 @@
 "use strict";
 const { app, BrowserWindow, shell, session } = require("electron");
 const path = require("node:path");
+const fs = require("node:fs");
+const { pathToFileURL } = require("node:url");
 
 let mainWindow = null;
 let quitting = false;
@@ -27,10 +29,19 @@ function stopChildProcesses() {
   }, 1500);
   timer.unref();
 }
+function appRoot() {
+  const candidates = [__dirname, path.join(__dirname, "..")];
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, "index.html"))) return candidate;
+  }
+  return __dirname;
+}
 function isAllowedNavigation(url) {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "file:";
+    if (parsed.protocol !== "file:") return false;
+    const indexUrl = pathToFileURL(path.join(appRoot(), "index.html")).toString();
+    return url === indexUrl || url.startsWith(`${indexUrl}#`);
   } catch { return false; }
 }
 function createWindow() {
@@ -42,7 +53,7 @@ function createWindow() {
     show: false,
     backgroundColor: "#0b0b0f",
     autoHideMenuBar: true,
-    icon: path.join(__dirname, "..", "icon-512.png"),
+    icon: path.join(appRoot(), "icon-512.png"),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -62,7 +73,7 @@ function createWindow() {
   });
   mainWindow.webContents.on("will-attach-webview", (event) => event.preventDefault());
   mainWindow.on("closed", () => { mainWindow = null; });
-  mainWindow.loadFile(path.join(__dirname, "..", "index.html"));
+  mainWindow.loadFile(path.join(appRoot(), "index.html"));
 }
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) {
@@ -75,18 +86,21 @@ if (!singleInstance) {
     }
   });
   app.whenReady().then(() => {
-    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-      callback(permission === "notifications");
-    });
+    session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
     createWindow();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
   });
 }
-app.on("before-quit", () => {
+let quitCleanupDone = false;
+app.on("before-quit", (event) => {
   quitting = true;
+  if (quitCleanupDone || childProcesses.size === 0) { stopChildProcesses(); return; }
+  event.preventDefault();
   stopChildProcesses();
+  setTimeout(() => { quitCleanupDone = true; app.quit(); }, 1600);
 });
 app.on("window-all-closed", () => {
   stopChildProcesses();

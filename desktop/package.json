@@ -17,13 +17,16 @@
     "appId": "com.arj.agentforge",
     "productName": "AgentForge",
     "asar": true,
-    "directories": { "output": "dist" },
+    "directories": {
+      "output": "dist"
+    },
     "files": [
       "main.js",
       "../index.html",
       "../style.css",
       "../core.js",
       "../app.js",
+      "../guide.js",
       "../manifest.webmanifest",
       "../sw.js",
       "../icon.svg",
@@ -36,8 +39,18 @@
     ],
     "win": {
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "icon": "../icon-512.png",
       "artifactName": "AgentForge-${version}-${arch}.${ext}"

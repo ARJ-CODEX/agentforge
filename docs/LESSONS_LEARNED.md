@@ -58,3 +58,16 @@ Tests cover hostile stored/imported data, secret exclusion, URL policy, calculat
 - Browser/Android command execution must not be simulated. Plan and risk-score locally; execute only through an approved MCP server or the user's own terminal.
 - A dependency-free editor keeps CSP, offline behavior, bundle size, and platform consistency, but it is not a language-server IDE and must be described honestly.
 - Large-project performance needs caps and pagination in explorer, search, syntax preview, outline, and diff rendering.
+
+## Deep bug-hunt lessons
+
+- A modal that opens a confirmation must stack, not replace. Replacing the underlying form destroyed MCP results and unsaved edits.
+- Normalization helpers need one shared ID set per collection; a fresh set per item preserves duplicate IDs.
+- Timeouts must cover reading the response body, not only receiving headers, and size caps must be enforced while streaming.
+- AI proposals need provenance: project ID, target path, and exact base content. Without it, Apply can overwrite newer edits or write into another project.
+- Manifest and precache declarations must match real files. Declaring an SVG as PNG and precaching a 351 KB embedded-PNG SVG broke install metadata and startup performance.
+- Approval settings for tool execution are a safety invariant, not a preference. Disabled servers must also be enforced at every call site.
+- Delete-all and import are lifecycle boundaries: cancel every run type and invalidate stale async completions with an epoch counter.
+- Corrupt local data must be quarantined before starting clean; silently falling back to defaults turns recoverable corruption into data loss.
+- ZIP import must verify CRC and bounds and cap inflation while streaming; declared sizes can lie.
+- Test the packaged layout, not only the repository layout: missing `guide.js` in the desktop file list and copying the whole repo into Android were invisible in web testing.

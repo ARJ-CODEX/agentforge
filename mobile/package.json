@@ -4,7 +4,8 @@
   "private": true,
   "description": "AgentForge Android shell configuration by A.R.J.",
   "scripts": {
-    "sync": "npx cap sync android",
+    "stage": "node scripts/stage-web.mjs",
+    "sync": "node scripts/stage-web.mjs && npx cap sync android",
     "open": "npx cap open android"
   },
   "dependencies": {

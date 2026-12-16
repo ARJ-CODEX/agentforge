@@ -37,14 +37,16 @@
   }
   function validHttpUrl(value, allowPrivateHttp = true) {
     try {
-      const url = new URL(str(value, 2048));
+      const url = new URL(str(value, 2048).trim());
       if (url.username || url.password) return "";
+      url.hash = "";
       if (url.protocol === "https:") return url.toString().replace(/\/$/, "");
       if (url.protocol !== "http:" || !allowPrivateHttp) return "";
-      const host = url.hostname.toLowerCase();
-      const privateHost = host === "localhost" || host === "::1" ||
+      const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      const privateHost = host === "localhost" || host === "::1" || host === "0.0.0.0" ||
         /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.endsWith(".local");
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.endsWith(".local") ||
+        /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
       return privateHost ? url.toString().replace(/\/$/, "") : "";
     } catch { return ""; }
   }
@@ -97,7 +99,7 @@
       id: cleanId(raw.id, "conversation", seen),
       agentId: agentIds.has(raw.agentId) ? raw.agentId : "",
       title: str(raw.title, 200, "New conversation") || "New conversation",
-      messages: arr(raw.messages, LIMITS.messagesPerConversation).map((m) => normalizeMessage(m, messageIds)).filter(Boolean),
+      messages: (Array.isArray(raw.messages) ? raw.messages.slice(-LIMITS.messagesPerConversation) : []).map((m) => normalizeMessage(m, messageIds)).filter(Boolean),
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
       updatedAt: num(raw.updatedAt, Date.now(), 0, 4102444800000)
     };
@@ -129,7 +131,7 @@
     return {
       id: cleanId(raw.id, "task", seen), title,
       notes: str(raw.notes, 20000),
-      status: ["open", "running", "done", "failed"].includes(raw.status) ? raw.status : "open",
+      status: ["open", "done", "failed"].includes(raw.status) ? raw.status : "open",
       priority: ["low", "normal", "high"].includes(raw.priority) ? raw.priority : "normal",
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000)
     };
@@ -152,13 +154,26 @@
       id: cleanId(raw.id, "mcp", seen),
       name: str(raw.name, LIMITS.name, "MCP server") || "MCP server",
       url: validHttpUrl(raw.url),
-      authHeader: str(raw.authHeader, 4096),
+      authHeader: str(raw.authHeader, 4096).replace(/[\r\n]+/g, " ").trim(),
       enabled: bool(raw.enabled, true),
-      tools: arr(raw.tools, 200).map((tool) => ({
-        name: str(tool && tool.name, 200),
-        description: str(tool && tool.description, 2000),
-        inputSchema: tool && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema) ? tool.inputSchema : { type: "object" }
-      })).filter((tool) => tool.name)
+      tools: (() => {
+        const seenTools = new Set(); const tools = [];
+        for (const tool of arr(raw.tools, 500)) {
+          const name = str(tool && tool.name, 128).trim();
+          if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(name) || seenTools.has(name)) continue;
+          seenTools.add(name);
+          let schema = { type: "object" };
+          if (tool && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema)) {
+            try {
+              const encoded = JSON.stringify(tool.inputSchema);
+              if (encoded && encoded.length <= 20000) schema = JSON.parse(encoded);
+            } catch { schema = { type: "object" }; }
+          }
+          tools.push({ name, description: str(tool && tool.description, 2000), inputSchema: schema });
+          if (tools.length >= 200) break;
+        }
+        return tools;
+      })()
     };
   }
 
@@ -166,7 +181,14 @@
   function validMediaUrl(value) {
     const text = str(value, 12000000);
     if (/^data:(image\/(png|jpeg|webp|gif|svg\+xml)|audio\/(mpeg|wav|ogg|mp4)|video\/(mp4|webm));base64,[A-Za-z0-9+/=]+$/.test(text)) {
-      return text.length <= LIMITS.mediaBytes * 1.4 ? text : "";
+      if (text.length > LIMITS.mediaBytes * 1.4) return "";
+      if (text.startsWith("data:image/svg+xml")) {
+        try {
+          const decoded = typeof atob === "function" ? atob(text.split(",")[1]) : "";
+          if (/<\s*(script|foreignObject|iframe|object|embed)|\son\w+\s*=|javascript\s*:/i.test(decoded)) return "";
+        } catch { return ""; }
+      }
+      return text;
     }
     return validHttpUrl(text, false);
   }
@@ -186,7 +208,7 @@
       voice: str(raw.voice, 100, "alloy"),
       format: str(raw.format, 30, "png"),
       providerId: str(raw.providerId, 100),
-      status: ["queued", "running", "complete", "failed", "cancelled"].includes(raw.status) ? raw.status : "queued",
+      status: raw.status === "running" ? "queued" : ["queued", "complete", "failed", "cancelled"].includes(raw.status) ? raw.status : "queued",
       progress: Math.round(num(raw.progress, 0, 0, 100)),
       error: str(raw.error, 1000),
       assetId: str(raw.assetId, 100),
@@ -286,11 +308,19 @@
 
   /* Code Studio: dependency-free, bounded, and safe for untrusted projects. */
   const CODE_TEXT_EXTENSIONS = new Set(["js","mjs","cjs","ts","tsx","jsx","json","html","htm","css","scss","md","txt","py","java","kt","kts","c","h","cpp","hpp","cs","go","rs","php","rb","swift","sh","bash","zsh","yml","yaml","toml","ini","cfg","xml","svg","sql","vue","svelte","gitignore","env.example","dockerfile","makefile","gradle","properties","csv","tsv","log"]);
-  const CODE_SECRET_PATH = /(^|\/)(\.env($|\..*)|.*\.(pem|key|p12|pfx|keystore|jks)|id_rsa.*|credentials.*|secrets?\..*)$/i;
+  const CODE_SECRET_PATH = /(^|\/)(\.env($|\.(?!example$|sample$|template$).*)|\.envrc|\.npmrc|\.pypirc|\.netrc|.*\.(pem|key|p12|pfx|keystore|jks|keytab)|id_(rsa|ed25519|ecdsa|dsa).*|credentials.*|secrets?(\..*)?|.*(api[-_]?key|access[-_]?token|auth[-_]?token|private[-_]?key).*|service[-_]?account.*\.json|(tokens?|auth|passwd|password)\.(json|ya?ml|toml|ini|txt|env)|.*\.env)$/i;
   function normalizeCodePath(value) {
-    let path = str(value, 500).replace(/\\/g, "/").replace(/^\/+/, "").trim();
-    path = path.split("/").filter((part) => part && part !== "." && part !== "..").join("/");
-    if (!path || path.length > 400 || /[\0-\x1f\x7f]/.test(path)) return "";
+    const raw = str(value, 500).replace(/\\/g, "/");
+    if (raw !== raw.trim()) return "";
+    if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || /[\0-\x1f\x7f<>"|?*]/.test(raw)) return "";
+    const parts = raw.split("/");
+    if (parts.some((part) => !part || part === "." || part === ".." || /[. ]$/.test(part) ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(part) || part.includes(":"))) return "";
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch { return ""; }
+    if (decoded.split("/").some((part) => part === ".." || part === ".")) return "";
+    const path = parts.join("/");
+    if (!path || path.length > 400) return "";
     return path;
   }
   function codeLanguage(path) {
@@ -306,7 +336,7 @@
     const ext = name.includes(".") ? name.split(".").slice(1).join(".") : "";
     return CODE_TEXT_EXTENSIONS.has(ext) || CODE_TEXT_EXTENSIONS.has(name.split(".").pop());
   }
-  function isSecretCodePath(path) { return CODE_SECRET_PATH.test(String(path || "")); }
+  function isSecretCodePath(path) { const p = String(path || ""); return /(^|\/)\.git\//i.test(p) || CODE_SECRET_PATH.test(p); }
   function normalizeCodeFile(raw, seen = new Set()) {
     if (!raw || typeof raw !== "object") return null;
     const path = normalizeCodePath(raw.path);
@@ -322,8 +352,9 @@
     for (const item of arr(raw.files, 5000)) {
       const file = normalizeCodeFile(item, fileSeen);
       if (!file || paths.has(file.path.toLowerCase())) continue;
-      total += file.content.length + file.draft.length;
-      if (total > LIMITS.codeProjectChars || files.length >= LIMITS.codeFilesPerProject) break;
+      const fileChars = file.content.length + file.draft.length;
+      if (total + fileChars > LIMITS.codeProjectChars || files.length >= LIMITS.codeFilesPerProject) continue;
+      total += fileChars;
       paths.add(file.path.toLowerCase()); files.push(file);
     }
     files.sort((a,b) => a.path.localeCompare(b.path));
@@ -336,8 +367,8 @@
       for (const item of arr(cp.files, LIMITS.codeFilesPerProject)) {
         const file = normalizeCodeFile(item, cpSeen);
         if (!file || cpPaths.has(file.path.toLowerCase())) continue;
+        if (cpTotal + file.content.length > LIMITS.codeProjectChars) continue;
         cpTotal += file.content.length;
-        if (cpTotal > LIMITS.codeProjectChars) break;
         cpPaths.add(file.path.toLowerCase()); cpFiles.push({ path: file.path, content: file.content });
       }
       return { id: cleanId(cp.id, "checkpoint", checkpointSeen), label: str(cp.label, 200, "Checkpoint") || "Checkpoint",
@@ -352,10 +383,10 @@
       files, openFileIds: openFileIds.length ? openFileIds : (files[0] ? [files[0].id] : []),
       activeFileId: fileIds.has(raw.activeFileId) ? raw.activeFileId : (openFileIds[0] || (files[0] && files[0].id) || ""),
       checkpoints,
-      log: arr(raw.log, LIMITS.codeLog).map((entry) => entry && typeof entry === "object" ? {
-        id: cleanId(entry.id, "code-log", new Set()), kind: str(entry.kind, 40, "info"),
+      log: (() => { const logSeen = new Set(); return arr(raw.log, LIMITS.codeLog).map((entry) => entry && typeof entry === "object" ? {
+        id: cleanId(entry.id, "code-log", logSeen), kind: str(entry.kind, 40, "info"),
         message: str(entry.message, 20000), createdAt: num(entry.createdAt, Date.now(), 0, 4102444800000)
-      } : null).filter(Boolean),
+      } : null).filter(Boolean); })(),
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
       updatedAt: num(raw.updatedAt, Date.now(), 0, 4102444800000)
     };
@@ -413,18 +444,24 @@
     });
     return symbols.slice(0, 500);
   }
+  function safeCodeRegex(query, options = {}) {
+    const q = str(query, 500);
+    if (options.regex && (q.length > 200 || /\([^)]*[+*][^)]*\)\s*[+*?]/.test(q) || /(\+\+|\*\*|\{\d+,\d*\}\s*[+*])/.test(q))) {
+      throw new Error("Search pattern is too complex. Simplify the regular expression.");
+    }
+    try { return new RegExp(options.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "g" : "gi"); }
+    catch { throw new Error("Search pattern is invalid."); }
+  }
   function codeSearch(project, query, options = {}) {
     const clean = normalizeCodeProject(project); const q = str(query, 500);
     if (!clean || !q) return [];
-    let regex;
-    try { regex = new RegExp(options.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "g" : "gi"); }
-    catch { throw new Error("Search pattern is invalid."); }
+    const regex = safeCodeRegex(q, options);
     const results = [];
     for (const file of clean.files) {
       const lines = file.draft.split(/\r?\n/);
       lines.forEach((line, index) => {
         regex.lastIndex = 0;
-        if (regex.test(line) && results.length < 500) results.push({ fileId: file.id, path: file.path, line: index + 1, preview: line.trim().slice(0, 300) });
+        if (regex.test(line.slice(0, 10000)) && results.length < 500) results.push({ fileId: file.id, path: file.path, line: index + 1, preview: line.trim().slice(0, 300) });
       });
       if (results.length >= 500) break;
     }
@@ -433,32 +470,44 @@
   function codeReplace(project, query, replacement, options = {}) {
     const clean = normalizeCodeProject(project); const q = str(query, 500);
     if (!clean || !q) return { project: clean, replacements: 0 };
-    let regex;
-    try { regex = new RegExp(options.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "g" : "gi"); }
-    catch { throw new Error("Search pattern is invalid."); }
-    let replacements = 0;
+    const regex = safeCodeRegex(q, options);
+    let replacements = 0; let skippedFiles = 0;
+    const replacementText = str(replacement, 10000);
     for (const file of clean.files) {
       if (options.fileId && file.id !== options.fileId) continue;
-      file.draft = file.draft.replace(regex, (...args) => { replacements++; return options.regex ? String(replacement).replace(/\$(\d+)/g, (_m, n) => args[Number(n)] || "") : String(replacement); });
+      let fileReplacements = 0;
+      const next = file.draft.replace(regex, (...args) => { fileReplacements++; return options.regex ? replacementText.replace(/\$(\d+)/g, (_m, n) => args[Number(n)] || "") : replacementText; });
+      if (next.length > LIMITS.codeFileChars) { skippedFiles++; continue; }
+      file.draft = next; replacements += fileReplacements;
     }
     clean.updatedAt = Date.now();
-    return { project: clean, replacements };
+    return { project: clean, replacements, skippedFiles };
   }
   function diffLines(before, after, maxLines = 2000) {
-    const a = String(before || "").split(/\r?\n/).slice(0, maxLines);
-    const b = String(after || "").split(/\r?\n/).slice(0, maxLines);
+    const aAll = String(before || "").split(/\r?\n/);
+    const bAll = String(after || "").split(/\r?\n/);
+    let prefix = 0;
+    while (prefix < Math.min(aAll.length, bAll.length) && aAll[prefix] === bAll[prefix]) prefix++;
+    let suffix = 0;
+    while (suffix < Math.min(aAll.length, bAll.length) - prefix &&
+      aAll[aAll.length - 1 - suffix] === bAll[bAll.length - 1 - suffix]) suffix++;
+    const a = aAll.slice(prefix, aAll.length - suffix).slice(0, maxLines);
+    const b = bAll.slice(prefix, bAll.length - suffix).slice(0, maxLines);
     const dp = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
     for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i+1][j+1] + 1 : Math.max(dp[i+1][j], dp[i][j+1]);
-    const rows = []; let i = 0, j = 0;
+    const rows = [];
+    for (let k = 0; k < prefix; k++) rows.push({ type: "same", beforeLine: k + 1, afterLine: k + 1, text: aAll[k] });
+    let i = 0, j = 0;
     while (i < a.length && j < b.length) {
-      if (a[i] === b[j]) rows.push({ type: "same", beforeLine: i+1, afterLine: j+1, text: a[i++] }), j++;
-      else if (dp[i+1][j] >= dp[i][j+1]) rows.push({ type: "remove", beforeLine: i+1, afterLine: null, text: a[i++] });
-      else rows.push({ type: "add", beforeLine: null, afterLine: j+1, text: b[j++] });
+      if (a[i] === b[j]) rows.push({ type: "same", beforeLine: prefix + i + 1, afterLine: prefix + j + 1, text: a[i++] }), j++;
+      else if (dp[i+1][j] >= dp[i][j+1]) rows.push({ type: "remove", beforeLine: prefix + i + 1, afterLine: null, text: a[i++] });
+      else rows.push({ type: "add", beforeLine: null, afterLine: prefix + j + 1, text: b[j++] });
     }
-    while (i < a.length) rows.push({ type: "remove", beforeLine: i+1, afterLine: null, text: a[i++] });
-    while (j < b.length) rows.push({ type: "add", beforeLine: null, afterLine: j+1, text: b[j++] });
+    while (i < a.length) rows.push({ type: "remove", beforeLine: prefix + i + 1, afterLine: null, text: a[i++] });
+    while (j < b.length) rows.push({ type: "add", beforeLine: null, afterLine: prefix + j + 1, text: b[j++] });
+    for (let k = 0; k < suffix; k++) rows.push({ type: "same", beforeLine: aAll.length - suffix + k + 1, afterLine: bAll.length - suffix + k + 1, text: aAll[aAll.length - suffix + k] });
     return { rows, additions: rows.filter((r) => r.type === "add").length, removals: rows.filter((r) => r.type === "remove").length,
-      truncated: String(before || "").split(/\r?\n/).length > maxLines || String(after || "").split(/\r?\n/).length > maxLines };
+      truncated: (aAll.length - prefix - suffix) > maxLines || (bAll.length - prefix - suffix) > maxLines };
   }
   function extractCodeProposal(text) {
     const source = str(text, LIMITS.text);
@@ -469,8 +518,14 @@
   }
   function redactCodeSecrets(text) {
     return String(text || "")
-      .replace(/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b/g, "[redacted-secret]")
-      .replace(/((?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*)["'][^"']+["']/gi, "$1\"[redacted-secret]\"");
+      .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[redacted-secret]")
+      .replace(/\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{20,})\b/g, "[redacted-secret]")
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted-secret]")
+      .replace(/(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redacted-secret]")
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "Bearer [redacted-secret]")
+      .replace(/(https?:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi, "$1[redacted-secret]$2")
+      .replace(/((?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret)\s*[:=]\s*)["'][^"']+["']/gi, "$1\"[redacted-secret]\"")
+      .replace(/((?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret)\s*[:=]\s*)[^\s"',;}\]]{6,}/gi, "$1[redacted-secret]");
   }
   function codeContext(project, activeFileId, mode = "active", maxChars = 60000) {
     const clean = normalizeCodeProject(project); if (!clean) return "";
@@ -489,9 +544,11 @@
     const text = String(command || "").trim();
     if (!text) return { level: "unknown", reasons: ["Command is empty."] };
     const rules = [
-      [/\b(rm\s+-rf|mkfs|dd\s+if=|format\s+[a-z]:|del\s+\/[sq])/i, "Destructive filesystem operation."],
-      [/\b(sudo|chmod\s+777|chown\s+-R)\b/i, "Elevated or broad permission change."],
-      [/\b(curl|wget)\b.*\|\s*(sh|bash|powershell)/i, "Downloads and executes remote code."],
+      [/\b(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|mkfs|dd\s+if=|format\s+[a-z]:|del\s+\/[sq]|remove-item\b.*-(recurse|force)|rd\s+\/s|shutdown\b|reboot\b)/i, "Destructive filesystem operation."],
+      [/\b(sudo|chmod\s+(-R\s+)?777|chown\s+-R)\b/i, "Elevated or broad permission change."],
+      [/\b(curl|wget|invoke-webrequest|iwr)\b.*\|\s*(sh|bash|zsh|powershell|pwsh|python3?|node|perl|ruby)/i, "Downloads and executes remote code."],
+      [/\b(powershell|pwsh)\b.*-(enc|encodedcommand|e)\s/i, "Runs encoded PowerShell code."],
+      [/:\(\)\s*\{.*\|.*&.*\}\s*;\s*:/, "Fork bomb pattern."],
       [/\bgit\s+(push|reset\s+--hard|clean\s+-f)/i, "Can publish or discard repository work."],
       [/\b(npm|pnpm|yarn|pip|gem|cargo)\s+(install|add)\b/i, "Installs third-party code."],
       [/\b(deploy|publish|release)\b/i, "May publish or deploy software."]
@@ -525,7 +582,7 @@
       const url = new URL(str(value, 2048));
       if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com") throw new Error("Enter a public https://github.com/owner/repository URL.");
       const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-      if (parts.length < 2 || !/^[A-Za-z0-9_.-]+$/.test(parts[0]) || !/^[A-Za-z0-9_.-]+$/.test(parts[1].replace(/\.git$/, ""))) throw new Error("GitHub owner or repository name is invalid.");
+      if (parts.length < 2 || !/^[A-Za-z0-9_.-]+$/.test(parts[0]) || !/^[A-Za-z0-9_.-]+$/.test(parts[1].replace(/\.git$/, "")) || [".", ".."].includes(parts[0]) || [".", "..", ""].includes(parts[1].replace(/\.git$/, ""))) throw new Error("GitHub owner or repository name is invalid.");
       let branch = "HEAD", path = "";
       if (parts[2] === "tree" || parts[2] === "blob") { branch = parts[3] || "HEAD"; path = parts.slice(4).join("/"); }
       if (!/^[A-Za-z0-9_.\/-]+$/.test(branch) || branch.includes("..")) throw new Error("GitHub branch is invalid.");
@@ -536,12 +593,13 @@
   function selectGitHubTree(tree, basePath = "") {
     const entries = Array.isArray(tree) ? tree : [];
     const prefix = basePath ? `${basePath.replace(/\/$/, "")}/` : "";
-    let total = 0; const selected = [];
-    for (const entry of entries) {
+    let total = 0; const selected = []; const seenPaths = new Set();
+    for (const entry of entries.slice(0, 20000)) {
       if (!entry || entry.type !== "blob") continue;
       const path = normalizeCodePath(entry.path);
       const size = Number(entry.size) || 0;
-      if (!path || (prefix && !path.startsWith(prefix)) || !isCodeTextPath(path) || isSecretCodePath(path)) continue;
+      if (!path || size < 0 || seenPaths.has(path.toLowerCase()) || (prefix && !path.startsWith(prefix)) || !isCodeTextPath(path) || isSecretCodePath(path)) continue;
+      seenPaths.add(path.toLowerCase());
       if (size > LIMITS.codeFileChars || total + size > LIMITS.codeProjectChars) continue;
       total += size; selected.push({ path: prefix ? path.slice(prefix.length) : path, sourcePath: path, size, sha: str(entry.sha, 100) });
       if (selected.length >= LIMITS.codeFilesPerProject) break;
@@ -552,7 +610,7 @@
     const clean = normalizeCodeProject(project);
     if (!clean) throw new Error("Project is invalid.");
     return { app: "AgentForge", type: "code-project", version: 1, exportedAt: new Date().toISOString(),
-      project: { ...clean, checkpoints: [], log: [], files: clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: f.draft })) } };
+      project: { ...clean, checkpoints: [], log: [], files: clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: redactCodeSecrets(f.draft) })) } };
   }
   function parseCodeProjectImport(text) {
     if (typeof text !== "string" || text.length > LIMITS.importBytes) throw new Error("Project import is too large.");
@@ -572,8 +630,11 @@
     const encoder = new TextEncoder(); const chunks = []; const central = []; let offset = 0;
     const u16 = (n) => new Uint8Array([n & 255, (n >>> 8) & 255]);
     const u32 = (n) => new Uint8Array([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
+    const seenZipPaths = new Set();
     for (const file of arr(files, LIMITS.codeFilesPerProject)) {
-      const path = normalizeCodePath(file.path); if (!path || isSecretCodePath(path)) continue;
+      const path = normalizeCodePath(file.path);
+      if (!path || isSecretCodePath(path) || seenZipPaths.has(path.toLowerCase())) continue;
+      seenZipPaths.add(path.toLowerCase());
       const name = encoder.encode(path); const data = encoder.encode(str(file.content, LIMITS.codeFileChars)); const crc = crc32(data);
       const local = [u32(0x04034b50),u16(20),u16(0x0800),u16(0),u16(0),u16(0),u32(crc),u32(data.length),u32(data.length),u16(name.length),u16(0),name,data];
       const localSize = local.reduce((sum, part) => sum + part.length, 0);
@@ -582,7 +643,7 @@
       offset += localSize;
     }
     const centralSize = central.reduce((sum, part) => sum + part.length, 0);
-    const count = central.filter((part) => part.length === 4 && part[0] === 0x50 && part[1] === 0x4b && part[2] === 0x01 && part[3] === 0x02).length;
+    const count = seenZipPaths.size;
     chunks.push(...central,u32(0x06054b50),u16(0),u16(0),u16(count),u16(count),u32(centralSize),u32(offset),u16(0));
     const total = chunks.reduce((sum, part) => sum + part.length, 0); const out = new Uint8Array(total); let pos = 0;
     for (const chunk of chunks) { out.set(chunk, pos); pos += chunk.length; }
@@ -596,30 +657,47 @@
     for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 66000); i--) if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     if (eocd < 0) throw new Error("ZIP central directory was not found.");
     const count = view.getUint16(eocd + 10, true); const centralOffset = view.getUint32(eocd + 16, true);
+    const centralSize = view.getUint32(eocd + 12, true);
     if (count > LIMITS.codeFilesPerProject * 2) throw new Error("ZIP contains too many entries.");
-    const decoder = new TextDecoder(); const files = []; let pos = centralOffset; let total = 0;
+    if (centralOffset > eocd || centralOffset + centralSize > bytes.length) throw new Error("ZIP central directory is invalid.");
+    const decoder = new TextDecoder(); const files = []; const seenZipPaths = new Set(); let pos = centralOffset; let total = 0;
     for (let index = 0; index < count; index++) {
       if (pos + 46 > bytes.length || view.getUint32(pos, true) !== 0x02014b50) throw new Error("ZIP central directory is invalid.");
-      const method = view.getUint16(pos + 10, true); const compressedSize = view.getUint32(pos + 20, true);
+      const method = view.getUint16(pos + 10, true); const expectedCrc = view.getUint32(pos + 16, true);
+      const compressedSize = view.getUint32(pos + 20, true);
       const size = view.getUint32(pos + 24, true); const nameLength = view.getUint16(pos + 28, true);
       const extraLength = view.getUint16(pos + 30, true); const commentLength = view.getUint16(pos + 32, true);
       const localOffset = view.getUint32(pos + 42, true);
+      if (pos + 46 + nameLength + extraLength + commentLength > bytes.length) throw new Error("ZIP central directory is invalid.");
       const rawPath = decoder.decode(bytes.slice(pos + 46, pos + 46 + nameLength));
       const path = normalizeCodePath(rawPath);
       pos += 46 + nameLength + extraLength + commentLength;
-      if (!path || rawPath.endsWith("/") || !isCodeTextPath(path) || isSecretCodePath(path) || size > LIMITS.codeFileChars) continue;
+      if (!path || rawPath.endsWith("/") || seenZipPaths.has(path.toLowerCase()) || !isCodeTextPath(path) || isSecretCodePath(path) || size > LIMITS.codeFileChars) continue;
+      seenZipPaths.add(path.toLowerCase());
       if (total + size > LIMITS.codeProjectChars || files.length >= LIMITS.codeFilesPerProject) break;
       if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) throw new Error("ZIP local header is invalid.");
       const localNameLength = view.getUint16(localOffset + 26, true); const localExtraLength = view.getUint16(localOffset + 28, true);
       const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+      if (dataStart > bytes.length || compressedSize > bytes.length - dataStart) throw new Error("ZIP entry data is out of bounds.");
       const compressed = bytes.slice(dataStart, dataStart + compressedSize);
       let data;
       if (method === 0) data = compressed;
       else if (method === 8 && typeof DecompressionStream !== "undefined") {
         const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-        data = new Uint8Array(await new Response(stream).arrayBuffer());
+        const reader = stream.getReader(); const chunks = []; let inflated = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          inflated += value.length;
+          if (inflated > LIMITS.codeFileChars) { await reader.cancel(); data = null; break; }
+          chunks.push(value);
+        }
+        if (data !== null) {
+          data = new Uint8Array(inflated); let offset = 0;
+          for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.length; }
+        }
       } else continue;
-      if (data.length !== size || data.includes(0)) continue;
+      if (!data || data.length !== size || data.includes(0) || crc32(data) !== expectedCrc) continue;
       total += size; files.push({ path, content: decoder.decode(data), draft: decoder.decode(data) });
     }
     const project = normalizeCodeProject({ name: str(name, 120, "Imported ZIP"), source: "import", files });
@@ -654,32 +732,32 @@
     if (!agents.length) agents = fallback.agents;
     for (const agent of agents) if (!providerSet.has(agent.providerId)) agent.providerId = providers[0].id;
     const agentSet = new Set(agents.map((a) => a.id));
-    const seen = () => new Set();
-    const conversations = arr(raw.conversations, LIMITS.conversations).map((c) => normalizeConversation(c, seen(), agentSet)).filter(Boolean);
+    const conversationSeen = new Set();
+    const conversations = arr(raw.conversations, LIMITS.conversations).map((c) => normalizeConversation(c, conversationSeen, agentSet)).filter(Boolean);
     for (const c of conversations) if (!agentSet.has(c.agentId)) c.agentId = agents[0].id;
     const settings = raw.settings && typeof raw.settings === "object" ? raw.settings : {};
     return {
       version: 1, providers, agents, conversations,
-      memories: arr(raw.memories, LIMITS.memories).map((m) => normalizeMemory(m, seen())).filter(Boolean),
-      documents: arr(raw.documents, LIMITS.documents).map((d) => normalizeDocument(d, seen())).filter(Boolean),
-      tasks: arr(raw.tasks, LIMITS.tasks).map((t) => normalizeTask(t, seen())).filter(Boolean),
-      workflows: arr(raw.workflows, LIMITS.workflows).map((w) => normalizeWorkflow(w, seen(), agentSet)).filter(Boolean),
-      mcpServers: arr(raw.mcpServers, LIMITS.mcpServers).map((s) => normalizeMcpServer(s, seen())).filter(Boolean),
-      mediaJobs: arr(raw.mediaJobs, 5000).map((j) => normalizeMediaJob(j, seen())).filter(Boolean).slice(0, LIMITS.mediaJobs),
-      mediaAssets: arr(raw.mediaAssets, 5000).map((a) => normalizeMediaAsset(a, seen())).filter(Boolean).slice(0, LIMITS.mediaAssets),
-      prompts: arr(raw.prompts, 5000).map((prompt) => normalizePrompt(prompt, seen())).filter(Boolean).slice(0, LIMITS.prompts),
-      promptHistory: arr(raw.promptHistory, LIMITS.promptHistory).map((item) => item && typeof item === "object" ? { id: cleanId(item.id, "prompt-use", seen()), promptId: str(item.promptId, 100), title: str(item.title, 200), target: str(item.target, 40), createdAt: num(item.createdAt, Date.now(), 0, 4102444800000) } : null).filter(Boolean),
+      memories: (() => { const s = new Set(); return arr(raw.memories, LIMITS.memories).map((m) => normalizeMemory(m, s)).filter(Boolean); })(),
+      documents: (() => { const s = new Set(); return arr(raw.documents, LIMITS.documents).map((d) => normalizeDocument(d, s)).filter(Boolean); })(),
+      tasks: (() => { const s = new Set(); return arr(raw.tasks, LIMITS.tasks).map((t) => normalizeTask(t, s)).filter(Boolean); })(),
+      workflows: (() => { const s = new Set(); return arr(raw.workflows, LIMITS.workflows).map((w) => normalizeWorkflow(w, s, agentSet)).filter(Boolean); })(),
+      mcpServers: (() => { const s = new Set(); return arr(raw.mcpServers, LIMITS.mcpServers).map((server) => normalizeMcpServer(server, s)).filter(Boolean); })(),
+      mediaJobs: (() => { const s = new Set(); return arr(raw.mediaJobs, 5000).map((j) => normalizeMediaJob(j, s)).filter(Boolean).slice(0, LIMITS.mediaJobs); })(),
+      mediaAssets: (() => { const s = new Set(); return arr(raw.mediaAssets, 5000).map((a) => normalizeMediaAsset(a, s)).filter(Boolean).slice(0, LIMITS.mediaAssets); })(),
+      prompts: (() => { const s = new Set(); return arr(raw.prompts, 5000).map((prompt) => normalizePrompt(prompt, s)).filter(Boolean).slice(0, LIMITS.prompts); })(),
+      promptHistory: (() => { const s = new Set(); return arr(raw.promptHistory, LIMITS.promptHistory).map((item) => item && typeof item === "object" ? { id: cleanId(item.id, "prompt-use", s), promptId: str(item.promptId, 100), title: str(item.title, 200), target: str(item.target, 40), createdAt: num(item.createdAt, Date.now(), 0, 4102444800000) } : null).filter(Boolean); })(),
       codeProjects: (() => { const seenProjects = new Set(); const projects = arr(raw.codeProjects, 100).map((p) => normalizeCodeProject(p, seenProjects)).filter(Boolean).slice(0, LIMITS.codeProjects); return projects.length ? projects : fallback.codeProjects; })(),
-      codeSnippets: arr(raw.codeSnippets, 2000).map((s) => normalizeCodeSnippet(s, seen())).filter(Boolean).slice(0, LIMITS.codeSnippets),
-      activity: arr(raw.activity, LIMITS.activity).map((a) => a && typeof a === "object" ? {
-        id: cleanId(a.id, "activity", seen()), type: str(a.type, 60, "info"),
+      codeSnippets: (() => { const s = new Set(); return arr(raw.codeSnippets, 2000).map((snippet) => normalizeCodeSnippet(snippet, s)).filter(Boolean).slice(0, LIMITS.codeSnippets); })(),
+      activity: (() => { const s = new Set(); return arr(raw.activity, LIMITS.activity).map((a) => a && typeof a === "object" ? {
+        id: cleanId(a.id, "activity", s), type: str(a.type, 60, "info"),
         message: str(a.message, 1000), createdAt: num(a.createdAt, Date.now(), 0, 4102444800000)
-      } : null).filter(Boolean),
+      } : null).filter(Boolean); })(),
       settings: {
         activeAgentId: agentSet.has(settings.activeAgentId) ? settings.activeAgentId : agents[0].id,
         activeConversationId: conversations.some((c) => c.id === settings.activeConversationId) ? settings.activeConversationId : "",
         theme: settings.theme === "light" ? "light" : "dark",
-        requireToolApproval: bool(settings.requireToolApproval, true),
+        requireToolApproval: true,
         activeCodeProjectId: str(settings.activeCodeProjectId, 100),
         codeWrap: bool(settings.codeWrap, false),
         codeFontSize: Math.round(num(settings.codeFontSize, 14, 11, 22)),
@@ -696,18 +774,33 @@
     const clean = normalizeState(state);
     for (const provider of clean.providers) provider.apiKey = "";
     for (const server of clean.mcpServers) server.authHeader = "";
-    for (const project of clean.codeProjects) { project.files = project.files.filter((f) => !isSecretCodePath(f.path)); project.checkpoints = []; project.log = []; }
+    for (const project of clean.codeProjects) {
+      project.files = project.files.filter((f) => !isSecretCodePath(f.path))
+        .map((f) => ({ ...f, content: redactCodeSecrets(f.content), draft: redactCodeSecrets(f.draft) }));
+      project.checkpoints = []; project.log = [];
+      const kept = new Set(project.files.map((f) => f.id));
+      project.openFileIds = project.openFileIds.filter((fileId) => kept.has(fileId));
+      if (!kept.has(project.activeFileId)) project.activeFileId = project.openFileIds[0] || (project.files[0] && project.files[0].id) || "";
+    }
     return { app: "AgentForge", exportedAt: new Date().toISOString(), version: 1, state: clean };
   }
   function parseImport(text) {
     if (typeof text !== "string" || text.length > LIMITS.importBytes) throw new Error("Import file is too large.");
     let parsed;
     try { parsed = JSON.parse(text); } catch { throw new Error("Import file is not valid JSON."); }
-    const raw = parsed && parsed.app === "AgentForge" && parsed.state ? parsed.state : parsed;
+    let raw = null;
+    if (parsed && parsed.app === "AgentForge" && parsed.state && typeof parsed.state === "object" && !Array.isArray(parsed.state)) raw = parsed.state;
+    else if (parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+      (Array.isArray(parsed.providers) || Array.isArray(parsed.agents)) &&
+      (Array.isArray(parsed.conversations) || Array.isArray(parsed.memories) || Array.isArray(parsed.settings) || parsed.settings)) raw = parsed;
+    if (!raw) throw new Error("Import file is not an AgentForge backup.");
     const state = normalizeState(raw);
     for (const provider of state.providers) provider.apiKey = "";
     for (const server of state.mcpServers) server.authHeader = "";
-    for (const project of state.codeProjects) project.files = project.files.filter((f) => !isSecretCodePath(f.path));
+    for (const project of state.codeProjects) {
+      project.files = project.files.filter((f) => !isSecretCodePath(f.path));
+      project.checkpoints = project.checkpoints.map((cp) => ({ ...cp, files: cp.files.filter((f) => !isSecretCodePath(f.path)) }));
+    }
     return state;
   }
   function tokens(text) {
@@ -762,26 +855,26 @@
       for (;;) { skip(); if (source[pos] === "+") { pos++; value += parseTerm(); } else if (source[pos] === "-") { pos++; value -= parseTerm(); } else return value; }
     }
     function parseTerm() {
-      let value = parsePower();
-      for (;;) { skip(); if (source[pos] === "*") { pos++; value *= parsePower(); } else if (source[pos] === "/") { pos++; value /= parsePower(); } else if (source[pos] === "%") { pos++; value %= parsePower(); } else return value; }
+      let value = parseUnary();
+      for (;;) { skip(); if (source[pos] === "*") { pos++; value *= parseUnary(); } else if (source[pos] === "/") { pos++; value /= parseUnary(); } else if (source[pos] === "%") { pos++; value %= parseUnary(); } else return value; }
     }
     function parsePower() {
-      const base = parseUnary();
+      const base = parsePrimary();
       skip();
-      if (source[pos] === "^") { pos++; return Math.pow(base, parsePower()); }
+      if (source[pos] === "^") { pos++; return Math.pow(base, parseUnary()); }
       return base;
     }
     function parseUnary() {
       skip();
       if (source[pos] === "+") { pos++; return parseUnary(); }
       if (source[pos] === "-") { pos++; return -parseUnary(); }
-      return parsePrimary();
+      return parsePower();
     }
     function parsePrimary() {
       skip();
       if (source[pos] === "(") { pos++; const value = parseExpression(); skip(); if (source[pos++] !== ")") throw new Error("Missing closing parenthesis."); return value; }
-      const number = /^[0-9]*\.?[0-9]+/.exec(source.slice(pos));
-      if (number) { pos += number[0].length; return Number(number[0]); }
+      const number = /^(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]*\.?[0-9]+)(?:[eE][+-]?[0-9]+)?/.exec(source.slice(pos));
+      if (number) { pos += number[0].length; return Number(number[0].replace(/,/g, "")); }
       const name = /^[a-z_]+/i.exec(source.slice(pos));
       if (name) {
         const key = name[0].toLowerCase(); pos += name[0].length;
@@ -821,7 +914,7 @@
   function validateJsonRpc(message, expectedId) {
     if (!message || typeof message !== "object" || message.jsonrpc !== "2.0") throw new Error("Invalid JSON-RPC response.");
     if (expectedId !== undefined && message.id !== expectedId) throw new Error("JSON-RPC response id mismatch.");
-    if (message.error) throw new Error(str(message.error.message, 1000, "MCP server error."));
+    if (message.error) throw new Error(redactCodeSecrets(str(message.error.message, 1000, "MCP server error.")));
     return message.result;
   }
   class McpClient {
@@ -832,11 +925,14 @@
       this.nextId = 1;
       this.sessionId = "";
       this.controller = null;
+      this.controllers = new Set();
+      this.protocolVersion = "";
       this.closed = false;
     }
     close() {
       this.closed = true;
-      if (this.controller) this.controller.abort();
+      for (const controller of this.controllers) controller.abort(new Error("MCP client closed."));
+      this.controllers.clear();
       this.controller = null;
       this.sessionId = "";
     }
@@ -847,6 +943,7 @@
       const requestId = method.startsWith("notifications/") ? undefined : this.nextId++;
       const controller = new AbortController();
       this.controller = controller;
+      this.controllers.add(controller);
       const timer = setTimeout(() => controller.abort(new Error("MCP request timed out.")), this.timeoutMs);
       const onAbort = () => controller.abort(signal.reason);
       if (signal) {
@@ -857,14 +954,29 @@
         const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
         if (this.server.authHeader) headers.Authorization = this.server.authHeader;
         if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
+        if (this.protocolVersion) headers["MCP-Protocol-Version"] = this.protocolVersion;
         const response = await this.fetchImpl(this.server.url, {
           method: "POST", headers, signal: controller.signal,
           body: JSON.stringify({ jsonrpc: "2.0", ...(requestId === undefined ? {} : { id: requestId }), method, params: params || {} })
         });
         const session = response.headers && response.headers.get ? response.headers.get("mcp-session-id") : "";
         if (session) this.sessionId = str(session, 500);
-        const text = await response.text();
-        if (text.length > 5 * 1024 * 1024) throw new Error("MCP response is too large.");
+        let text;
+        if (response.body && typeof response.body.getReader === "function") {
+          const reader = response.body.getReader(); const decoder = new TextDecoder();
+          let total = 0; text = "";
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.length;
+            if (total > 5 * 1024 * 1024) { await reader.cancel(); throw new Error("MCP response is too large."); }
+            text += decoder.decode(value, { stream: true });
+          }
+          text += decoder.decode();
+        } else {
+          text = await response.text();
+          if (text.length > 5 * 1024 * 1024) throw new Error("MCP response is too large.");
+        }
         if (!response.ok) throw new Error(`MCP server returned HTTP ${response.status}.`);
         if (requestId === undefined) return null;
         const contentType = response.headers && response.headers.get ? response.headers.get("content-type") || "" : "";
@@ -879,6 +991,7 @@
       } finally {
         clearTimeout(timer);
         if (signal) signal.removeEventListener("abort", onAbort);
+        this.controllers.delete(controller);
         if (this.controller === controller) this.controller = null;
       }
     }
@@ -887,17 +1000,26 @@
         protocolVersion: "2025-03-26", capabilities: {},
         clientInfo: { name: "AgentForge", version: "1.0.0" }
       }, signal);
+      this.protocolVersion = str(result && result.protocolVersion, 40, "2025-03-26");
       await this.request("notifications/initialized", {}, signal).catch(() => null);
       return result;
     }
     async listTools(signal) {
-      const result = await this.request("tools/list", {}, signal);
-      const tools = result && Array.isArray(result.tools) ? result.tools : [];
+      const tools = []; let cursor = "";
+      for (let page = 0; page < 10; page++) {
+        const result = await this.request("tools/list", cursor ? { cursor } : {}, signal);
+        if (result && Array.isArray(result.tools)) tools.push(...result.tools.slice(0, 500));
+        cursor = result && typeof result.nextCursor === "string" ? result.nextCursor.slice(0, 1000) : "";
+        if (!cursor || tools.length >= 500) break;
+      }
       return normalizeMcpServer({ ...this.server, tools }).tools;
     }
     async callTool(name, args, signal) {
       if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(String(name || ""))) throw new Error("Invalid MCP tool name.");
       if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("MCP tool arguments must be a JSON object.");
+      let encoded;
+      try { encoded = JSON.stringify(args); } catch { throw new Error("MCP tool arguments must be JSON-serializable."); }
+      if (!encoded || encoded.length > 100000) throw new Error("MCP tool arguments are too large.");
       return this.request("tools/call", { name, arguments: args }, signal);
     }
   }

@@ -37,7 +37,8 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 ## 7. Built-in tools and MCP
 - Built-in tools include calculator, date/time, text transforms, and quick memory.
 - Remote MCP servers connect through Streamable HTTP.
-- Review every MCP tool call and approve it before execution.
+- Review every MCP tool call and approve it before execution. Approval is always required and cannot be disabled.
+- Disabled MCP servers cannot connect or run tools until you enable them again.
 - Desktop `stdio` MCP servers need a bridge that exposes them through Streamable HTTP; they cannot run directly inside Android or a browser sandbox.
 
 ## 8. Code Studio
@@ -47,6 +48,8 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 - Search and replace across the active file or whole project. Review the count and checkpoint before project-wide replacement.
 - AI actions include Explain, Refactor, Fix bugs, Generate tests, and Review. Choose active-file, open-files, or capped whole-project context. Secret files are excluded and likely inline secrets are redacted.
 - Refactor, fix, and test proposals appear as a diff. Nothing is applied until you choose **Apply proposal**; applying creates a checkpoint and an unsaved draft. Use Undo/Redo or restore a checkpoint if needed.
+- If you edit the target file after a proposal is generated, the proposal becomes stale and applying is blocked. Reject it and run AI again so newer edits are never overwritten.
+- Importing a GitHub repository that is already in Code Studio asks whether to replace the existing project or import a separate copy.
 - Export a project as JSON or ZIP. Secret-like files are excluded. Import validates paths, sizes, binary content, and entry counts.
 - The command planner suggests and risk-scores commands from project files. Browser and Android do not execute shell commands. Copy a command to your own terminal, or send it to a connected MCP tool only after explicit approval; output appears in the project log.
 - Code Studio is not a full language-server IDE: it has no debugger, integrated terminal, semantic IntelliSense, or Git push. Use checkpoints and exports as backups.
@@ -60,7 +63,9 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 
 ## 10. Backup and data safety
 - Export a backup before major changes or device migration.
-- Exports exclude API keys and MCP authorization headers.
+- Exports exclude API keys and MCP authorization headers. Secret-like files are excluded and known inline secret patterns in exported code are redacted; still review exports before sharing them.
+- Settings shows the local workspace size and browser quota estimate. Export a backup before large imports.
+- Choose the dark or light theme in Settings. The choice is stored locally.
 - Import only backups you trust; imported data is validated and capped.
 - Delete local data from settings when you want a clean workspace.
 
@@ -77,6 +82,8 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 - **GitHub import failed:** confirm the repository is public and try again later if the unauthenticated rate limit was reached.
 - **Media unsupported:** choose a provider/model that supports that media endpoint.
 - **Storage warning:** export a backup, remove large media/history, then retry.
+- **Unreadable stored data:** AgentForge keeps a quarantined copy in local storage and starts a clean workspace instead of silently overwriting the original data.
+- **Update available:** when a new PWA version is ready, AgentForge asks before reloading. Code drafts are autosaved locally.
 
 ## 13. Platform notes
 - Web/PWA works offline after the first successful load.

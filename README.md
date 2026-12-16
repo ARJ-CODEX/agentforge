@@ -1,6 +1,6 @@
 # AgentForge
 
-![AgentForge icon](icon.svg)
+![AgentForge icon](icon-192.png)
 
 
 AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, and PWA use. It combines specialist agents, persistent memory, a local knowledge base, tasks, workflows, Code Studio, built-in tools, remote MCP tools, and a Create studio for image, video, audio, and written content generation.
@@ -18,11 +18,12 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 - Tasks and repeatable multi-step workflows
 - Code Studio with local projects, multi-file tabs, syntax preview, outline, search/replace, snippets, checkpoints, JSON/ZIP import-export, public GitHub import, AI explain/refactor/fix/test/review, diff Apply/Reject, command planning, and approved MCP execution
 - Safe built-in calculator, date/time, text tools, and quick memory
-- Remote MCP client over Streamable HTTP with tool discovery, approval, timeouts, and cancellation
+- Remote MCP client over Streamable HTTP with paginated tool discovery, mandatory approval for every tool call, timeouts, and cancellation
 - Create studio with prompt templates, negative prompts, size, aspect ratio, duration, voice, and format controls
 - Media job queue with progress, cancellation, retry, history, gallery, preview/playback, metadata, and download/export
 - Import, export, backup, activity log, and usage estimates
-- Clear menus, Back and Close controls, Escape handling, and browser history navigation
+- Clear menus, Back and Close controls, Escape handling, stacked dialogs that preserve underlying forms, and browser history navigation
+- Dark and light themes, storage-size reporting in Settings, and an in-app update prompt when a new PWA version is ready
 - Unsaved-change confirmation only when information could be lost
 - No external JavaScript dependencies or CDN assets
 
@@ -30,7 +31,7 @@ AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, a
 
 Code Studio is a local, dependency-free coding workspace. It supports Web, Node, Python, and blank templates; multi-file editing with autosaved drafts and explicit Save; syntax preview and outline; project search/replace; snippets; checkpoints; JSON and ZIP import/export; and read-only public GitHub repository import with size and secret-path limits.
 
-AI coding uses the configured provider and selected context. Refactor, fix, and test results are proposals that must be reviewed in a diff before applying. Browser and Android never execute shell commands silently: the command planner risk-scores commands, and execution requires an explicitly approved MCP tool call on a connected server.
+AI coding uses the configured provider and selected context. Refactor, fix, and test results are proposals that must be reviewed in a diff before applying. A proposal is bound to its project and base file content; if the file changes after generation, applying is blocked so newer edits are not overwritten. Browser and Android never execute shell commands silently: the command planner risk-scores commands, and execution requires an explicitly approved MCP tool call on a connected server.
 
 Code Studio does not claim to be a full language-server IDE. It has no debugger, integrated terminal, semantic IntelliSense, private GitHub import, or Git push.
 
@@ -52,11 +53,11 @@ Desktop MCP servers that use local `stdio` cannot run directly inside Android or
 
 ### Web and PWA
 
-Serve the repository root with any static HTTPS server. The service worker enables offline use after the first successful load.
+Serve the repository root with any static HTTPS server. The service worker precaches only the small app shell, enables offline use after the first successful load, and prompts before activating an update.
 
 ### Android
 
-The `mobile` directory contains Capacitor configuration. The GitHub Actions Android workflow creates and syncs the Android project, then builds a debug APK. A signed release APK requires the owner's stable keystore and repository secrets; no signing secret is included or invented.
+The `mobile` directory contains Capacitor configuration. A staging script copies only the web shell assets into `mobile/www` before sync, so documentation, tests, and repository files are not bundled into the APK. Cleartext traffic and mixed content are disabled. The GitHub Actions Android workflow creates and syncs the Android project, then builds a debug APK. A signed release APK requires the owner's stable keystore and repository secrets; no signing secret is included or invented.
 
 ### Windows
 
@@ -67,7 +68,7 @@ Windows builds are unsigned unless the owner supplies a code-signing certificate
 ## Privacy and security
 
 - Workspace data is stored locally by default.
-- API keys and MCP authorization headers are stored in the local browser/app profile and excluded from exports.
+- API keys and MCP authorization headers are stored in the local browser/app profile and excluded from exports. Secret-like files are excluded and known inline secret patterns in exported code are redacted.
 - Anyone with access to the unlocked device profile may be able to read stored keys. Use restricted keys.
 - Public provider and MCP URLs must use HTTPS. Plain HTTP is accepted only for localhost or private-network addresses.
 - Stored, imported, provider, and MCP data is validated and rendered without HTML injection.

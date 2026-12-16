@@ -25,6 +25,11 @@
   let mediaRun = null;
   let objectUrls = new Set();
   let modalCleanup = null;
+  let modalStack = [];
+  let workspaceEpoch = 0;
+  let corruptStateQuarantined = false;
+  let lastSaveErrorAt = 0;
+  let downloadTimers = new Set();
   let searchTerms = {};
   let listLimits = {};
   let saveTimer = 0;
@@ -37,10 +42,20 @@
   let codeRun = null;
 
   function loadState() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      return Core.normalizeState(raw ? JSON.parse(raw) : null);
+      raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return Core.defaultState();
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Stored workspace is invalid.");
+      return Core.normalizeState(parsed);
     } catch {
+      if (raw) {
+        try {
+          localStorage.setItem(`agentforge.corrupt.${Date.now()}`, raw.slice(0, 2000000));
+          corruptStateQuarantined = true;
+        } catch { /* Quarantine is best effort; never overwrite the original silently in this path. */ }
+      }
       return Core.defaultState();
     }
   }
@@ -48,7 +63,13 @@
     const write = () => {
       saveTimer = 0;
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
-      catch { toast("Local storage is full or unavailable. Export a backup from Settings.", "error"); }
+      catch {
+        const now = Date.now();
+        if (now - lastSaveErrorAt > 30000) {
+          lastSaveErrorAt = now;
+          toast("Local storage is full or unavailable. Export a backup from Settings, then remove large media or projects.", "error");
+        }
+      }
     };
     if (immediate) { clearTimeout(saveTimer); write(); return; }
     clearTimeout(saveTimer);
@@ -110,6 +131,11 @@
     state.activity.unshift({ id: Core.id("activity"), type, message: Core.str(message, 1000), createdAt: Date.now() });
     state.activity = state.activity.slice(0, Core.LIMITS.activity);
   }
+  function atLimit(collection, limit, label) {
+    if (collection.length < limit) return false;
+    toast(`${label} limit reached (${limit}). Delete or export older items first.`, "error");
+    return true;
+  }
   function activeAgent() {
     return state.agents.find((agent) => agent.id === state.settings.activeAgentId) || state.agents[0];
   }
@@ -148,7 +174,7 @@
         ["Discard drafts", "danger-button", () => { discardCodeDrafts(); navigate(view, push, true); }],
         ["Save & leave", "secondary-button", () => { saveAllCodeFiles(); navigate(view, push, true); }]
       ]);
-      return;
+      return false;
     }
     currentView = view;
     if (push && viewHistory[viewHistory.length - 1] !== view) {
@@ -157,6 +183,7 @@
     }
     closeDrawer();
     render();
+    return true;
   }
   function goBack() {
     if (modalCleanup) { modalCleanup.requestClose(); return; }
@@ -178,31 +205,45 @@
       navigate("chat", false);
     }
   }
+  function syncDrawerAccessibility() {
+    const sidebar = $(".sidebar");
+    const mobile = window.matchMedia("(max-width: 900px)").matches;
+    const open = sidebar.classList.contains("open");
+    if (mobile && !open) { sidebar.setAttribute("inert", ""); sidebar.setAttribute("aria-hidden", "true"); }
+    else { sidebar.removeAttribute("inert"); sidebar.removeAttribute("aria-hidden"); }
+  }
   function openDrawer() {
     $(".sidebar").classList.add("open");
     $("#drawer-backdrop").hidden = false;
     $("#menu-button").setAttribute("aria-expanded", "true");
+    syncDrawerAccessibility();
+    const first = $(".nav-button", $(".sidebar"));
+    if (first) first.focus();
   }
-  function closeDrawer() {
+  function closeDrawer(returnFocus = false) {
+    const wasOpen = $(".sidebar").classList.contains("open");
     $(".sidebar").classList.remove("open");
     $("#drawer-backdrop").hidden = true;
     $("#menu-button").setAttribute("aria-expanded", "false");
+    syncDrawerAccessibility();
+    if (returnFocus && wasOpen) $("#menu-button").focus();
   }
   function openModal(title, content, options = {}) {
-    closeModal(true);
     const previouslyFocused = document.activeElement;
     const backdrop = el("div", "modal-backdrop");
     const modal = el("section", "modal");
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
-    modal.setAttribute("aria-label", title);
+    const headingId = `modal-title-${modalStack.length}-${Date.now()}`;
+    modal.setAttribute("aria-labelledby", headingId);
     const head = el("div", "modal-head");
     const heading = el("div");
-    heading.append(el("h2", "", title));
+    const titleNode = el("h2", "", title); titleNode.id = headingId;
+    heading.append(titleNode);
     if (options.subtitle) heading.append(el("p", "muted", options.subtitle));
     const actions = el("div", "row");
-    const back = button("← Back", "text-button", () => requestClose());
-    const close = button("✕", "icon-button", () => requestClose());
+    const back = button("← Back", "text-button", () => entry.requestClose());
+    const close = button("✕", "icon-button", () => entry.requestClose());
     close.setAttribute("aria-label", "Close dialog");
     actions.append(back, close);
     head.append(heading, actions);
@@ -210,80 +251,76 @@
     backdrop.append(modal);
     $("#modal-root").append(backdrop);
     let closed = false;
-    function requestClose() {
-      if (options.isDirty && options.isDirty()) {
-        showChoice("Unsaved changes", "You have unsaved changes. What would you like to do?", [
-          ["Stay", "primary-button", () => {}],
-          ["Discard changes", "danger-button", () => closeModal(true)]
-        ], true);
-        return;
+    const entry = {
+      requestClose() {
+        if (modalStack[modalStack.length - 1] !== entry) return;
+        if (options.isDirty && options.isDirty()) {
+          showChoice("Unsaved changes", "You have unsaved changes. What would you like to do?", [
+            ["Stay", "primary-button", () => {}],
+            ["Discard changes", "danger-button", () => {}]
+          ], true);
+          return;
+        }
+        closeModal(true);
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener("keydown", onKeydown, true);
+        backdrop.remove();
+        if (options.onClose) { try { options.onClose(); } catch { /* Cleanup must not block closing. */ } }
+        if (previouslyFocused && previouslyFocused.focus && document.contains(previouslyFocused)) previouslyFocused.focus();
       }
-      closeModal(true);
-    }
+    };
     function onKeydown(event) {
-      if (event.key === "Escape") { event.preventDefault(); requestClose(); }
+      if (modalStack[modalStack.length - 1] !== entry) return;
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); entry.requestClose(); }
       if (event.key === "Tab") {
         const focusable = $$("button,input,select,textarea,a[href],[tabindex]:not([tabindex='-1'])", modal)
-          .filter((node) => !node.disabled && node.offsetParent !== null);
+          .filter((node) => !node.disabled && node.getClientRects().length);
         if (!focusable.length) return;
         const first = focusable[0], last = focusable[focusable.length - 1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }
     }
-    backdrop.addEventListener("mousedown", (event) => { if (event.target === backdrop) requestClose(); });
+    backdrop.addEventListener("mousedown", (event) => { if (event.target === backdrop) entry.requestClose(); });
     document.addEventListener("keydown", onKeydown, true);
-    modalCleanup = {
-      requestClose,
-      close() {
-        if (closed) return;
-        closed = true;
-        document.removeEventListener("keydown", onKeydown, true);
-        backdrop.remove();
-        if (previouslyFocused && previouslyFocused.focus) previouslyFocused.focus();
-      }
-    };
+    modalStack.push(entry);
+    modalCleanup = entry;
     requestAnimationFrame(() => {
-      const target = $("input,textarea,select,button", modal);
-      if (target) target.focus();
+      const target = $("input,textarea,select", content) || close;
+      if (target && modalStack[modalStack.length - 1] === entry) target.focus();
     });
     return modal;
   }
   function closeModal(force = false) {
-    if (!modalCleanup) return;
-    if (!force) { modalCleanup.requestClose(); return; }
-    const cleanup = modalCleanup;
-    modalCleanup = null;
-    cleanup.close();
+    const entry = modalStack[modalStack.length - 1];
+    if (!entry) return;
+    if (!force) { entry.requestClose(); return; }
+    modalStack.pop();
+    modalCleanup = modalStack[modalStack.length - 1] || null;
+    entry.close();
+    // Discard-choice closes the choice first, then the dirty modal beneath it.
+    if (entry.isDiscardChoice && modalStack.length) closeModal(true);
   }
   function showChoice(title, message, choices, nested = false) {
-    const previous = modalCleanup;
     const content = el("div");
-    content.append(el("p", "", message));
+    content.append(el("p", "choice-message", message));
     const row = el("div", "row");
+    let acted = false;
     for (const [label, className, action] of choices) {
       row.append(button(label, className, () => {
-        if (nested && previous) {
-          const choiceCleanup = modalCleanup;
-          modalCleanup = previous;
-          choiceCleanup.close();
-        } else closeModal(true);
+        if (acted) return;
+        acted = true;
+        const entry = modalStack[modalStack.length - 1];
+        if (entry && label === "Discard changes") entry.isDiscardChoice = true;
+        closeModal(true);
         action();
       }));
     }
     content.append(row);
-    const modal = openModal(title, content);
-    if (nested && previous) {
-      const choiceCleanup = modalCleanup;
-      modalCleanup = {
-        requestClose() {
-          modalCleanup = previous;
-          choiceCleanup.close();
-        },
-        close() { choiceCleanup.close(); }
-      };
-    }
-    return modal;
+    return openModal(title, content);
   }
   function confirmAction(title, message, confirmLabel, action) {
     showChoice(title, message, [
@@ -330,6 +367,7 @@
   }
   function render() {
     if (disposed) return;
+    document.documentElement.dataset.theme = state.settings.theme === "light" ? "light" : "dark";
     const [, title, subtitle] = VIEWS.find(([name]) => name === currentView) || VIEWS[0];
     $("#view-title").textContent = title;
     $("#view-subtitle").textContent = subtitle;
@@ -353,7 +391,7 @@
     if (context.documents.length) text += `\n\nRelevant local knowledge:\n${context.documents.map((d) => `[${d.title}] ${d.chunk}`).join("\n\n")}`;
     return text;
   }
-  async function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
+  async function fetchAndRead(url, options, timeoutMs, externalSignal, maxBytes, asBlob = false) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error("Request timed out.")), timeoutMs);
     const onAbort = () => controller.abort(externalSignal.reason);
@@ -362,7 +400,32 @@
       else externalSignal.addEventListener("abort", onAbort, { once: true });
     }
     try {
-      return await fetch(url, { ...options, signal: controller.signal });
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      const declared = Number(response.headers.get("content-length")) || 0;
+      if (declared > maxBytes) { controller.abort(new Error("Response is too large.")); throw new Error("Response is too large."); }
+      if (!response.body || typeof response.body.getReader !== "function") {
+        if (asBlob) {
+          const blob = await response.blob();
+          if (blob.size > maxBytes) throw new Error("Response is too large.");
+          return { response, blob, text: "" };
+        }
+        const text = await response.text();
+        if (text.length > maxBytes) throw new Error("Response is too large.");
+        return { response, text, blob: null };
+      }
+      const reader = response.body.getReader();
+      const chunks = []; let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > maxBytes) { await reader.cancel(); throw new Error("Response is too large."); }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(total); let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+      if (asBlob) return { response, blob: new Blob([bytes], { type: response.headers.get("content-type") || "" }), text: "" };
+      return { response, text: new TextDecoder().decode(bytes), blob: null };
     } finally {
       clearTimeout(timer);
       if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
@@ -386,28 +449,33 @@
       ...messages.slice(-30)
     ];
     onStatus(`Contacting ${provider.name}…`);
-    let response;
+    let result;
     if (provider.type === "ollama") {
-      response = await fetchWithTimeout(`${provider.baseUrl}/api/chat`, {
+      result = await fetchAndRead(`${provider.baseUrl}/api/chat`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model: provider.model, messages, stream: false, options: { temperature: provider.temperature, num_predict: provider.maxTokens } })
-      }, provider.timeoutMs, signal);
+      }, provider.timeoutMs, signal, 5 * 1024 * 1024);
     } else {
       const headers = { "Content-Type": "application/json" };
       if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
-      response = await fetchWithTimeout(`${provider.baseUrl}/chat/completions`, {
+      result = await fetchAndRead(`${provider.baseUrl}/chat/completions`, {
         method: "POST", headers,
         body: JSON.stringify({ model: provider.model, messages, temperature: provider.temperature, max_tokens: provider.maxTokens })
-      }, provider.timeoutMs, signal);
+      }, provider.timeoutMs, signal, 5 * 1024 * 1024);
     }
-    const text = await response.text();
-    if (text.length > 5 * 1024 * 1024) throw new Error("Provider response is too large.");
+    const { response, text } = result;
     let data;
     try { data = JSON.parse(text); } catch { throw new Error("Provider returned invalid JSON."); }
-    if (!response.ok) throw new Error(Core.str(data.error && data.error.message, 1000, `Provider returned HTTP ${response.status}.`));
-    const content = provider.type === "ollama"
+    if (!response.ok) {
+      const rawMessage = Core.str(data.error && data.error.message, 1000, `Provider returned HTTP ${response.status}.`);
+      throw new Error(Core.redactCodeSecrets(provider.apiKey ? rawMessage.split(provider.apiKey).join("[redacted-secret]") : rawMessage));
+    }
+    let content = provider.type === "ollama"
       ? data.message && data.message.content
       : data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    if (Array.isArray(content)) {
+      content = content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
+    }
     if (typeof content !== "string" || !content.trim()) throw new Error("Provider returned an empty response.");
     return Core.str(content, Core.LIMITS.text);
   }
@@ -463,7 +531,7 @@
     }
     if (activeRun) {
       const typing = el("div", "message assistant");
-      const indicator = el("span", "typing");
+      const indicator = el("span", "typing"); indicator.dataset.runStatus = "true";
       indicator.append(el("i"), el("i"), el("i"), el("span", "", activeRun.status || "Working…"));
       typing.append(indicator);
       messages.append(typing);
@@ -477,7 +545,7 @@
       try { localStorage.setItem(DRAFT_KEY, promptBox.value.slice(0, 20000)); } catch { /* Draft persistence is best effort. */ }
     });
     promptBox.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(promptBox); }
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendMessage(promptBox); }
     });
     const actions = el("div", "row between");
     actions.append(el("span", "muted small", "Enter to send · Shift+Enter for a new line"));
@@ -529,18 +597,25 @@
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* Ignore unavailable storage. */ }
     save(true);
     const controller = new AbortController();
+    const epoch = workspaceEpoch;
     activeRun = { controller, status: "Working…", kind: "chat" };
     render();
     try {
       const reply = await runProvider(agent, conversation, prompt, controller.signal, (status) => {
-        if (activeRun) { activeRun.status = status; render(); }
+        if (activeRun) {
+          activeRun.status = status;
+          const node = $("[data-run-status] span:last-child");
+          if (node) node.textContent = status;
+        }
       });
+      if (epoch !== workspaceEpoch) return;
       conversation.messages.push({ id: Core.id("message"), role: "assistant", content: reply, createdAt: Date.now(), status: "complete" });
       state.usage.requests++;
       state.usage.estimatedTokens += Core.estimateTokens(prompt + reply);
       logActivity("chat", `${agent.name} answered a message.`);
       toast("Response complete.", "success");
     } catch (error) {
+      if (epoch !== workspaceEpoch) return;
       const cancelled = controller.signal.aborted;
       conversation.messages.push({
         id: Core.id("message"), role: "assistant",
@@ -550,10 +625,12 @@
       logActivity(cancelled ? "cancel" : "error", cancelled ? "Chat request cancelled." : `Chat request failed: ${error.message}`);
       toast(cancelled ? "Request cancelled." : error.message, cancelled ? "info" : "error");
     } finally {
-      activeRun = null;
-      conversation.updatedAt = Date.now();
-      save(true);
-      render();
+      if (epoch === workspaceEpoch) {
+        activeRun = null;
+        conversation.updatedAt = Date.now();
+        save(true);
+        render();
+      }
     }
   }
   function cancelActiveRun() {
@@ -562,7 +639,7 @@
 
   function renderAgents(main) {
     main.append(pageHead("Agents", "Create specialist agents with separate instructions, providers, memory, knowledge, and tool access.", [
-      button("New agent", "primary-button", () => editAgent(null))
+      button("New agent", "primary-button", () => { if (!atLimit(state.agents, Core.LIMITS.agents, "Agent")) editAgent(null); })
     ]));
     const grid = el("div", "grid two");
     for (const agent of state.agents) {
@@ -626,7 +703,7 @@
   }
   function renderMemory(main) {
     main.append(pageHead("Memory", "Persistent local facts agents can use. Pinned memories receive priority.", [
-      button("Add memory", "primary-button", () => editMemory(null))
+      button("Add memory", "primary-button", () => { if (!atLimit(state.memories, Core.LIMITS.memories, "Memory")) editMemory(null); })
     ]));
     main.append(searchBox("memory", "Search memory", render));
     const query = (searchTerms.memory || "").toLowerCase();
@@ -678,7 +755,7 @@
   }
   function renderKnowledge(main) {
     main.append(pageHead("Knowledge", "Add text documents and search them locally. Relevant passages are supplied to agents.", [
-      button("Add document", "primary-button", () => editDocument(null)),
+      button("Add document", "primary-button", () => { if (!atLimit(state.documents, Core.LIMITS.documents, "Document")) editDocument(null); }),
       button("Import text file", "secondary-button", importTextFile)
     ]));
     main.append(searchBox("knowledge", "Search documents", render));
@@ -746,8 +823,8 @@
   }
   function renderTasks(main) {
     main.append(pageHead("Tasks & Workflows", "Track work and run repeatable multi-step agent workflows.", [
-      button("New task", "primary-button", () => editTask(null)),
-      button("New workflow", "secondary-button", () => editWorkflow(null))
+      button("New task", "primary-button", () => { if (!atLimit(state.tasks, Core.LIMITS.tasks, "Task")) editTask(null); }),
+      button("New workflow", "secondary-button", () => { if (!atLimit(state.workflows, Core.LIMITS.workflows, "Workflow")) editWorkflow(null); })
     ]));
     const stats = el("div", "grid three");
     for (const [label, value] of [["Open", state.tasks.filter((t) => t.status === "open").length], ["Done", state.tasks.filter((t) => t.status === "done").length], ["Workflows", state.workflows.length]]) {
@@ -963,6 +1040,9 @@
       const row = el("div", "card");
       row.append(el("strong", "", `${job.kind} · ${job.status}`), el("p", "", job.prompt), el("p", "muted small", `${job.template} · ${job.size} · ${job.aspect} · ${job.format}`));
       const progress = el("div", "progress");
+      progress.setAttribute("role", "progressbar"); progress.setAttribute("aria-valuemin", "0");
+      progress.setAttribute("aria-valuemax", "100"); progress.setAttribute("aria-valuenow", String(job.progress));
+      progress.dataset.jobProgress = job.id;
       const bar = el("span"); bar.style.width = `${job.progress}%`; progress.append(bar);
       row.append(progress);
       if (job.error) row.append(el("p", "muted", job.error));
@@ -1048,6 +1128,7 @@
     const job = [...state.mediaJobs].reverse().find((item) => item.status === "queued");
     if (!job) return;
     const controller = new AbortController();
+    const epoch = workspaceEpoch;
     mediaRun = { controller, jobId: job.id };
     job.status = "running"; job.progress = 5; job.error = ""; job.updatedAt = Date.now();
     save(true); if (currentView === "create") render();
@@ -1055,8 +1136,10 @@
       const asset = await generateMedia(job, controller.signal, (progress) => {
         job.progress = Math.min(95, Math.max(job.progress, progress));
         job.updatedAt = Date.now();
-        if (currentView === "create") render();
+        const bar = document.querySelector(`[data-job-progress="${job.id}"]`);
+        if (bar) { bar.setAttribute("aria-valuenow", String(job.progress)); const fill = bar.firstChild; if (fill) fill.style.width = `${job.progress}%`; }
       });
+      if (epoch !== workspaceEpoch) return;
       state.mediaAssets.unshift(asset);
       state.mediaAssets = state.mediaAssets.slice(0, Core.LIMITS.mediaAssets);
       job.assetId = asset.id; job.status = "complete"; job.progress = 100;
@@ -1064,17 +1147,20 @@
       logActivity("create", `${job.kind} generation completed.`);
       toast("Generation complete.", "success");
     } catch (error) {
+      if (epoch !== workspaceEpoch) return;
       job.status = controller.signal.aborted ? "cancelled" : "failed";
       job.error = controller.signal.aborted ? "Cancelled by user." : Core.str(error.message, 1000, "Generation failed.");
       job.progress = controller.signal.aborted ? job.progress : 0;
       logActivity(controller.signal.aborted ? "cancel" : "error", `${job.kind} generation ${job.status}.`);
       toast(job.error, "error");
     } finally {
-      job.updatedAt = Date.now();
-      mediaRun = null;
-      save(true);
-      if (currentView === "create") render();
-      if (!disposed) processMediaQueue();
+      if (epoch === workspaceEpoch) {
+        job.updatedAt = Date.now();
+        mediaRun = null;
+        save(true);
+        if (currentView === "create") render();
+        if (!disposed) processMediaQueue();
+      }
     }
   }
   function demoSvg(job, animated = false) {
@@ -1114,9 +1200,8 @@
   async function fetchGeneratedMedia(url, kind, signal, headers = {}) {
     const safeUrl = Core.validHttpUrl(url, false);
     if (!safeUrl) throw new Error("Provider returned an unsafe media URL.");
-    const response = await fetchWithTimeout(safeUrl, { headers }, 120000, signal);
+    const { response, blob } = await fetchAndRead(safeUrl, { headers }, 120000, signal, Core.LIMITS.mediaBytes, true);
     if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}.`);
-    const blob = await response.blob();
     const mimeType = Core.validateMediaResponse(kind, blob.type || response.headers.get("content-type"), blob.size);
     return { url: await blobToDataUrl(blob), mimeType };
   }
@@ -1158,11 +1243,11 @@
     const headers = { "Content-Type": "application/json" };
     if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
     if (job.kind === "image") {
-      const response = await fetchWithTimeout(`${provider.baseUrl}/images/generations`, {
+      const { response, text } = await fetchAndRead(`${provider.baseUrl}/images/generations`, {
         method: "POST", headers,
         body: JSON.stringify({ model: provider.imageModel, prompt: job.negativePrompt ? `${job.prompt}\nAvoid: ${job.negativePrompt}` : job.prompt, size: job.size, response_format: "b64_json" })
-      }, provider.timeoutMs, signal);
-      const data = await parseProviderJson(response, "image");
+      }, provider.timeoutMs, signal, Core.LIMITS.mediaBytes * 1.5);
+      const data = parseProviderJsonText(response, text, "image");
       const item = data.data && data.data[0];
       if (!item) throw new Error("Image provider returned no image.");
       if (item.b64_json) {
@@ -1175,21 +1260,20 @@
       return { ...baseAsset, ...media, text: "", model: provider.imageModel };
     }
     if (job.kind === "audio") {
-      const response = await fetchWithTimeout(`${provider.baseUrl}/audio/speech`, {
+      const { response, blob } = await fetchAndRead(`${provider.baseUrl}/audio/speech`, {
         method: "POST", headers,
         body: JSON.stringify({ model: provider.audioModel, voice: job.voice, input: job.prompt, response_format: job.format === "wav" ? "wav" : "mp3" })
-      }, provider.timeoutMs, signal);
+      }, provider.timeoutMs, signal, Core.LIMITS.mediaBytes, true);
       if (!response.ok) throw new Error(`Audio provider returned HTTP ${response.status}.`);
-      const blob = await response.blob();
       const mimeType = Core.validateMediaResponse("audio", blob.type || response.headers.get("content-type"), blob.size);
       return { ...baseAsset, url: await blobToDataUrl(blob), text: "", mimeType, model: provider.audioModel };
     }
     if (job.kind === "video") {
-      const response = await fetchWithTimeout(`${provider.baseUrl}/videos/generations`, {
+      const { response, text } = await fetchAndRead(`${provider.baseUrl}/videos/generations`, {
         method: "POST", headers,
         body: JSON.stringify({ model: provider.videoModel, prompt: job.prompt, negative_prompt: job.negativePrompt, aspect_ratio: job.aspect, duration: job.duration, size: job.size })
-      }, provider.timeoutMs, signal);
-      const data = await parseProviderJson(response, "video");
+      }, provider.timeoutMs, signal, 1024 * 1024);
+      const data = parseProviderJsonText(response, text, "video");
       const item = data.data && data.data[0] || data;
       const url = item.url || item.video_url || item.output_url;
       if (!url) throw new Error("Video provider did not return a downloadable video URL. Asynchronous provider-specific polling is not supported by this endpoint.");
@@ -1198,12 +1282,10 @@
     }
     throw new Error("Unsupported generation type.");
   }
-  async function parseProviderJson(response, kind) {
-    const text = await response.text();
-    if (text.length > Core.LIMITS.mediaBytes * 1.5) throw new Error(`${kind} provider response is too large.`);
+  function parseProviderJsonText(response, text, kind) {
     let data;
     try { data = JSON.parse(text); } catch { throw new Error(`${kind} provider returned invalid JSON.`); }
-    if (!response.ok) throw new Error(Core.str(data.error && data.error.message, 1000, `${kind} provider returned HTTP ${response.status}.`));
+    if (!response.ok) throw new Error(Core.redactCodeSecrets(Core.str(data.error && data.error.message, 1000, `${kind} provider returned HTTP ${response.status}.`)));
     if (!data || typeof data !== "object") throw new Error(`${kind} provider returned invalid data.`);
     return data;
   }
@@ -1219,7 +1301,7 @@
   let pendingCreatePrompt = "";
   function renderPrompts(main) {
     main.append(pageHead("Prompt library", "Save, organize, reuse, import, and export prompts. Prompt storage works offline; generation uses your configured APIs or MCP endpoints.", [
-      button("New prompt", "primary-button", () => editPrompt(null)),
+      button("New prompt", "primary-button", () => { if (!atLimit(state.prompts, Core.LIMITS.prompts, "Prompt")) editPrompt(null); }),
       button("Export prompts", "secondary-button", () => download("agentforge-prompts.json", JSON.stringify(Core.exportPrompts(state.prompts), null, 2))),
       button("Import prompts", "secondary-button", importPrompts)
     ]));
@@ -1300,7 +1382,16 @@
     const draftKey = `agentforge.prompt-draft.${existing ? existing.id : "new"}`;
     let draft = null;
     try { draft = JSON.parse(localStorage.getItem(draftKey) || "null"); } catch { draft = null; }
-    const initialValue = draft && typeof draft === "object" ? draft : existing || { title: "", body: "", category: "General", tags: [], favorite: false };
+    if (draft && (typeof draft !== "object" || Array.isArray(draft))) draft = null;
+    if (draft) {
+      draft = {
+        title: Core.str(draft.title, 200), body: Core.str(draft.body, 50000),
+        category: Core.str(draft.category, 80, "General") || "General",
+        tags: Array.isArray(draft.tags) ? draft.tags.map((tag) => Core.str(tag, 60)).filter(Boolean).slice(0, 20) : [],
+        favorite: draft.favorite === true
+      };
+    }
+    const initialValue = draft || existing || { title: "", body: "", category: "General", tags: [], favorite: false };
     const content = el("div");
     const title = input(initialValue.title || "", "text", "Prompt title");
     const body = textarea(initialValue.body || "", "Prompt text. Use {{variable}} placeholders.");
@@ -1338,7 +1429,18 @@
       save(true); closeModal(true); render(); toast("Prompt saved.", "success");
     }));
     content.append(row);
-    openModal(existing ? "Edit prompt" : "New prompt", content, { isDirty: () => snapshot() !== initial });
+    let savedPrompt = false;
+    const saveButton = row.lastChild;
+    saveButton.addEventListener("click", () => { savedPrompt = true; });
+    openModal(existing ? "Edit prompt" : "New prompt", content, {
+      isDirty: () => snapshot() !== initial,
+      onClose: () => {
+        clearTimeout(autosaveTimer);
+        if (!savedPrompt) {
+          try { localStorage.removeItem(draftKey); } catch { /* Ignore unavailable storage. */ }
+        }
+      }
+    });
   }
   function usePrompt(prompt, target) {
     const variables = Core.promptVariables(prompt.body);
@@ -1356,8 +1458,10 @@
         toast("Prompt loaded into Create studio.", "success");
       } else if (target === "agent") {
         const agent = activeAgent();
-        agent.instructions = filled.slice(0, 20000);
-        save(true); navigate("agents"); toast(`Prompt applied to ${agent.name} instructions.`, "success");
+        confirmAction("Replace agent instructions", `Replace ${agent.name} instructions with this prompt? The current instructions will be overwritten.`, "Replace", () => {
+          agent.instructions = filled.slice(0, 20000);
+          save(true); navigate("agents"); toast(`Prompt applied to ${agent.name} instructions.`, "success");
+        });
       } else {
         try { localStorage.setItem(DRAFT_KEY, filled.slice(0, 20000)); } catch { /* Best effort. */ }
         navigate("chat");
@@ -1525,7 +1629,9 @@
     const url = URL.createObjectURL(blob); const anchor = el("a");
     anchor.href = url; anchor.download = filename.replace(/[^\w.-]+/g, "-").slice(0,120) || "agentforge-project.zip";
     document.body.append(anchor); anchor.click(); anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    objectUrls.add(url);
+    const timer = setTimeout(() => { downloadTimers.delete(timer); objectUrls.delete(url); URL.revokeObjectURL(url); }, 1000);
+    downloadTimers.add(timer);
   }
   function addImportedCodeProject(project) {
     if (state.codeProjects.length >= Core.LIMITS.codeProjects) throw new Error("Project limit reached. Export and delete an old project first.");
@@ -1539,13 +1645,16 @@
     picker.addEventListener("change", async () => {
       const files = [...(picker.files || [])].slice(0, Core.LIMITS.codeFilesPerProject); if (!files.length) return;
       try {
-        const imported = [];
+        const imported = []; const seenPaths = new Set(); let totalChars = 0; let skipped = 0;
         for (const file of files) {
           const path = Core.normalizeCodePath(file.webkitRelativePath || file.name);
-          if (!path || !Core.isCodeTextPath(path) || Core.isSecretCodePath(path) || file.size > Core.LIMITS.codeFileChars) continue;
-          const text = await file.text(); if (text.includes("\0")) continue;
+          if (!path || seenPaths.has(path.toLowerCase()) || !Core.isCodeTextPath(path) || Core.isSecretCodePath(path) || file.size > Core.LIMITS.codeFileChars) { skipped++; continue; }
+          if (totalChars + file.size > Core.LIMITS.codeProjectChars) { skipped++; continue; }
+          const text = await file.text(); if (text.includes("\0")) { skipped++; continue; }
+          seenPaths.add(path.toLowerCase()); totalChars += text.length * 2;
           imported.push({ path, content: text, draft: text });
         }
+        if (skipped) toast(`${skipped} file(s) skipped: unsupported, secret, duplicate, or over size limits.`, "info");
         const project = Core.normalizeCodeProject({ name: "Imported Files", source: "import", files: imported });
         if (!project || !project.files.length) throw new Error("No supported text files were found.");
         addImportedCodeProject(project);
@@ -1573,40 +1682,76 @@
     const status = el("p", "muted", "Public repositories only. Import is read-only, text files only, secret paths excluded, and size-capped.");
     content.append(field("Public GitHub repository URL", url), status);
     const row = el("div", "row");
-    row.append(button("Cancel", "secondary-button", () => { if (codeRun) codeRun.controller.abort(); closeModal(); }),
-      button("Import repository", "primary-button", async () => {
-        if (codeRun) { toast("Another code operation is already running.", "error"); return; }
-        let parsed; try { parsed = Core.parseGitHubRepoUrl(url.value.trim()); } catch (error) { toast(error.message, "error"); return; }
-        const controller = new AbortController(); codeRun = { controller, kind: "github-import" };
-        status.textContent = "Reading repository tree…";
-        try {
-          const treeResponse = await fetchWithTimeout(parsed.apiTreeUrl, { headers: { Accept: "application/vnd.github+json" } }, 60000, controller.signal);
-          const treeText = await treeResponse.text();
-          if (treeText.length > 8 * 1024 * 1024) throw new Error("Repository tree is too large.");
-          let treeData; try { treeData = JSON.parse(treeText); } catch { throw new Error("GitHub returned invalid JSON."); }
-          if (!treeResponse.ok) throw new Error(Core.str(treeData.message, 500, `GitHub returned HTTP ${treeResponse.status}.`));
-          if (treeData.truncated) status.textContent = "Repository tree was truncated by GitHub; importing the safe subset returned.";
-          const selected = Core.selectGitHubTree(treeData.tree, parsed.path);
-          if (!selected.length) throw new Error("No supported text files were found within the safety limits.");
-          const files = [];
-          for (let index = 0; index < selected.length; index++) {
+    const runImport = async (parsed, replaceProjectId = "") => {
+      if (codeRun) { toast("Another code operation is already running.", "error"); return; }
+      const controller = new AbortController(); codeRun = { controller, kind: "github-import" };
+      const epoch = workspaceEpoch;
+      status.textContent = "Reading repository tree…";
+      try {
+        const treeResult = await fetchAndRead(parsed.apiTreeUrl, { headers: { Accept: "application/vnd.github+json" } }, 60000, controller.signal, 8 * 1024 * 1024);
+        let treeData; try { treeData = JSON.parse(treeResult.text); } catch { throw new Error("GitHub returned invalid JSON."); }
+        if (!treeResult.response.ok) throw new Error(Core.str(treeData.message, 500, `GitHub returned HTTP ${treeResult.response.status}.`));
+        if (treeData.truncated) status.textContent = "Repository tree was truncated by GitHub; importing the safe subset returned.";
+        const selected = Core.selectGitHubTree(treeData.tree, parsed.path);
+        if (!selected.length) throw new Error("No supported text files were found within the safety limits.");
+        const files = new Array(selected.length).fill(null);
+        let nextIndex = 0; let completed = 0; let skipped = 0;
+        const worker = async () => {
+          for (;;) {
+            const index = nextIndex++;
+            if (index >= selected.length) return;
             const item = selected[index];
-            status.textContent = `Importing ${index + 1} of ${selected.length}: ${item.path}`;
             const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${parsed.branch.split("/").map(encodeURIComponent).join("/")}/${item.sourcePath.split("/").map(encodeURIComponent).join("/")}`;
-            const response = await fetchWithTimeout(rawUrl, {}, 30000, controller.signal);
-            if (!response.ok) continue;
-            const text = await response.text();
-            if (text.length > Core.LIMITS.codeFileChars || text.includes("\0")) continue;
-            files.push({ path: item.path, content: text, draft: text });
+            try {
+              const result = await fetchAndRead(rawUrl, {}, 30000, controller.signal, Core.LIMITS.codeFileChars);
+              if (!result.response.ok || result.text.includes("\0")) { skipped++; }
+              else files[index] = { path: item.path, content: result.text, draft: result.text };
+            } catch (error) {
+              if (controller.signal.aborted) throw error;
+              skipped++;
+            }
+            completed++;
+            status.textContent = `Importing ${completed} of ${selected.length} files…`;
           }
-          const project = Core.normalizeCodeProject({ name: parsed.repo, description: `Imported read-only from ${parsed.owner}/${parsed.repo}.`,
-            source: "github", sourceUrl: `https://github.com/${parsed.owner}/${parsed.repo}`, files });
-          if (!project || !project.files.length) throw new Error("Repository files could not be imported.");
-          closeModal(true); addImportedCodeProject(project);
-        } catch (error) {
-          status.textContent = controller.signal.aborted ? "Import cancelled." : `Import failed: ${error.message}`;
-          toast(status.textContent, "error");
-        } finally { codeRun = null; }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, selected.length) }, worker));
+        if (epoch !== workspaceEpoch) return;
+        const project = Core.normalizeCodeProject({ name: parsed.repo, description: `Imported read-only from ${parsed.owner}/${parsed.repo}.`,
+          source: "github", sourceUrl: `https://github.com/${parsed.owner}/${parsed.repo}`, files: files.filter(Boolean) });
+        if (!project || !project.files.length) throw new Error("Repository files could not be imported.");
+        closeModal(true);
+        if (replaceProjectId) {
+          const existingIndex = state.codeProjects.findIndex((item) => item.id === replaceProjectId);
+          if (existingIndex >= 0) {
+            project.id = replaceProjectId;
+            state.codeProjects[existingIndex] = project;
+            state.settings.activeCodeProjectId = project.id;
+            codeUi.proposal = null; codeUi.undoStack = []; codeUi.redoStack = [];
+            logActivity("code", `Re-imported code project ${project.name} with ${project.files.length} files.`);
+            save(true); codeUi.panel = "editor"; render();
+            toast(`Re-imported ${project.files.length} files${skipped ? `; ${skipped} skipped` : ""}.`, "success");
+            return;
+          }
+        }
+        addImportedCodeProject(project);
+        if (skipped) toast(`${skipped} file(s) were skipped during GitHub import.`, "info");
+      } catch (error) {
+        status.textContent = controller.signal.aborted ? "Import cancelled." : `Import failed: ${error.message}`;
+        toast(status.textContent, "error");
+      } finally { codeRun = null; }
+    };
+    row.append(button("Cancel", "secondary-button", () => { if (codeRun) codeRun.controller.abort(); closeModal(); }),
+      button("Import repository", "primary-button", () => {
+        let parsed; try { parsed = Core.parseGitHubRepoUrl(url.value.trim()); } catch (error) { toast(error.message, "error"); return; }
+        const sourceUrl = `https://github.com/${parsed.owner}/${parsed.repo}`;
+        const existing = state.codeProjects.find((item) => item.sourceUrl === sourceUrl);
+        if (existing) {
+          showChoice("Repository already imported", `${existing.name} was already imported from this repository. Replace it with a fresh import, import a separate copy, or cancel.`, [
+            ["Cancel", "secondary-button", () => {}],
+            ["Import copy", "secondary-button", () => runImport(parsed)],
+            ["Replace existing", "primary-button", () => runImport(parsed, existing.id)]
+          ], true);
+        } else runImport(parsed);
       }));
     content.append(row);
     openModal("Import from GitHub", content, { subtitle: "Read-only public repository import" });
@@ -1711,7 +1856,11 @@
     editor.addEventListener("click", () => updateStatus(editor));
     editor.addEventListener("keyup", () => updateStatus(editor));
     editor.addEventListener("input", () => {
-      file.draft = editor.value.slice(0, Core.LIMITS.codeFileChars); file.updatedAt = Date.now(); project.updatedAt = Date.now();
+      if (editor.value.length > Core.LIMITS.codeFileChars) {
+        editor.value = editor.value.slice(0, Core.LIMITS.codeFileChars);
+        toast(`File size limit reached (${Core.LIMITS.codeFileChars.toLocaleString()} characters). Extra text was not kept.`, "error");
+      }
+      file.draft = editor.value; file.updatedAt = Date.now(); project.updatedAt = Date.now();
       drawLines(); updateStatus(editor);
       clearTimeout(codeTimer); codeTimer = setTimeout(() => { save(true); const preview = $("[data-code-preview]"); if (preview) preview.replaceChildren(syntaxPreview(file)); }, 350);
     });
@@ -1828,12 +1977,15 @@
     runButton.disabled = Boolean(codeRun);
     row.append(runButton, button("Cancel", "danger-button", () => { if (codeRun) codeRun.controller.abort(); }));
     container.append(field("Action", action), field("Context", contextMode), field("Task", prompt), row, output);
+    if (codeUi.proposal && codeUi.proposal.projectId !== project.id) codeUi.proposal = null;
     if (codeUi.proposal && file) {
       const targetFile = project.files.find((item) => item.path === codeUi.proposal.targetPath);
-      const diff = Core.diffLines(targetFile ? targetFile.draft : "", codeUi.proposal.content);
+      const stale = codeUi.proposal.baseDraft !== undefined && (targetFile ? targetFile.draft : "") !== codeUi.proposal.baseDraft;
+      const diff = Core.diffLines(codeUi.proposal.baseDraft !== undefined ? codeUi.proposal.baseDraft : (targetFile ? targetFile.draft : ""), codeUi.proposal.content);
       const card = el("section", "card code-diff-card");
       card.append(el("h3", "", `Proposed change for ${codeUi.proposal.targetPath || file.path}`),
         el("p", "muted", `${diff.additions} additions · ${diff.removals} removals${diff.truncated ? " · diff truncated for performance" : ""}`));
+      if (stale) card.append(el("p", "muted", "This file changed after the proposal was generated. Applying is blocked so newer edits are not overwritten. Reject the proposal and run AI again."));
       const diffBox = el("div", "code-diff"); diffBox.setAttribute("aria-label", "Proposed code diff");
       for (const item of diff.rows.slice(0, 1000)) {
         const line = el("div", `code-diff-line ${item.type}`);
@@ -1845,11 +1997,14 @@
       const actions = el("div", "row");
       actions.append(button("Reject proposal", "danger-button", () => { codeUi.proposal = null; codeLog("ai", `Rejected AI proposal for ${file.path}.`); save(true); render(); }),
         button("Apply proposal", "primary-button", () => {
+          if (stale) { toast("Proposal is stale. Reject it and run AI again.", "error"); return; }
+          if (codeUi.proposal.projectId !== project.id) { codeUi.proposal = null; render(); return; }
           const targetPath = codeUi.proposal.targetPath || file.path;
           codeCheckpoint(`Before AI change to ${targetPath}`);
           let target = project.files.find((item) => item.path === targetPath);
           if (!target) {
             target = Core.normalizeCodeFile({ path: targetPath, content: "", draft: "" });
+            if (!target) { toast("Proposal target path is not a supported text file.", "error"); return; }
             project.files.push(target); project.files.sort((a,b) => a.path.localeCompare(b.path));
           }
           const before = target.draft; target.draft = codeUi.proposal.content; pushCodeUndo(target, before);
@@ -1867,41 +2022,50 @@
     const actionLabels = { explain: "Explain the code, data flow, risks, and edge cases.", refactor: "Refactor for clarity, performance, and maintainability without changing behavior. Return the complete revised file in one fenced code block, then a short summary.",
       fix: "Find and fix bugs and security issues. Return the complete corrected file in one fenced code block, then explain each fix.", tests: "Generate thorough automated tests. Return the complete test file in one fenced code block, then list coverage and limitations.",
       review: "Review for correctness, security, accessibility, performance, lifecycle cleanup, and missing tests. Rank findings by severity." };
-    const task = codeUi.aiPrompt.trim() || actionLabels[codeUi.aiAction];
+    const action = codeUi.aiAction;
+    const projectId = project.id; const fileId = file.id; const filePath = file.path; const baseDraft = file.draft;
+    const task = codeUi.aiPrompt.trim() || actionLabels[action];
     const context = Core.codeContext(project, file.id, codeUi.contextMode, 60000);
-    const controller = new AbortController(); codeRun = { controller, kind: "code-ai" };
+    const controller = new AbortController(); codeRun = { controller, kind: "code-ai", projectId };
+    const epoch = workspaceEpoch;
     output.textContent = "Working…"; render();
     try {
       let reply;
       if (provider.type === "demo") {
         await new Promise((resolve, reject) => { const timer = setTimeout(resolve, 250); controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(controller.signal.reason || new Error("Cancelled.")); }, { once: true }); });
         const outline = Core.codeOutline(file.path, file.draft);
-        if (codeUi.aiAction === "tests") {
+        if (action === "tests") {
           const testBody = file.language === "python"
             ? `def test_${file.path.split("/").pop().replace(/\W/g, "_")}():\n    assert True  # Replace with behavior-specific assertions.\n`
             : `import test from "node:test";\nimport assert from "node:assert/strict";\n\ntest("${file.path} behavior", () => {\n  assert.ok(true, "Replace with behavior-specific assertions.");\n});\n`;
           reply = `Offline Demo test proposal for ${file.path}. Connect a real provider for project-specific tests.\n\n\`\`\`${file.language}\n${testBody}\`\`\``;
-        } else if (codeUi.aiAction === "explain" || codeUi.aiAction === "review") {
-          reply = `Offline Demo ${codeUi.aiAction} for ${file.path}\n\nLanguage: ${file.language}\nLines: ${file.draft.split("\n").length}\nSymbols: ${outline.map((s) => `${s.name} (line ${s.line})`).join(", ") || "none detected"}\n\nConnect an OpenAI-compatible provider or Ollama for model-generated analysis. No code was changed.`;
+        } else if (action === "explain" || action === "review") {
+          reply = `Offline Demo ${action} for ${file.path}\n\nLanguage: ${file.language}\nLines: ${file.draft.split("\n").length}\nSymbols: ${outline.map((s) => `${s.name} (line ${s.line})`).join(", ") || "none detected"}\n\nConnect an OpenAI-compatible provider or Ollama for model-generated analysis. No code was changed.`;
         } else {
           reply = "Offline Demo does not invent a refactor or bug fix. Connect an OpenAI-compatible provider or Ollama, then run the action again. No code was changed.";
         }
       } else {
-        reply = await runProviderMessages(agent, [{ role: "user", content: `${actionLabels[codeUi.aiAction]}\n\nTask: ${task}\n\nActive file: ${file.path}\n\n${context}` }],
+        reply = await runProviderMessages(agent, [{ role: "user", content: `${actionLabels[action]}\n\nTask: ${task}\n\nActive file: ${filePath}\n\n${context}` }],
           controller.signal, (status) => { codeUi.aiOutput = status; },
           "You are a senior software engineer. Be precise, secure, and test-oriented. Never claim code was executed unless tool output proves it. For file-changing actions, return one complete fenced code block for the active file.");
       }
+      if (epoch !== workspaceEpoch) return;
       codeUi.aiOutput = reply;
-      const proposal = ["refactor","fix","tests"].includes(codeUi.aiAction) ? Core.extractCodeProposal(reply) : null;
+      const proposal = ["refactor","fix","tests"].includes(action) ? Core.extractCodeProposal(reply) : null;
       if (proposal) {
-        const base = file.path.split("/").pop().replace(/\.[^.]+$/, "");
+        const base = filePath.split("/").pop().replace(/\.[^.]+$/, "");
         const ext = file.language === "python" ? "py" : file.language === "typescript" ? "ts" : "mjs";
-        proposal.targetPath = codeUi.aiAction === "tests" ? `tests/${base}.test.${ext}` : file.path;
+        proposal.targetPath = action === "tests" ? `tests/${base}.test.${ext}` : filePath;
+        proposal.projectId = projectId;
+        proposal.fileId = fileId;
+        const currentProject = state.codeProjects.find((item) => item.id === projectId);
+        const targetNow = currentProject && currentProject.files.find((item) => item.path === proposal.targetPath);
+        proposal.baseDraft = action === "tests" ? (targetNow ? targetNow.draft : "") : baseDraft;
       }
-      codeUi.proposal = proposal && proposal.content !== file.draft ? proposal : null;
+      codeUi.proposal = proposal && proposal.content !== proposal.baseDraft ? proposal : null;
       state.usage.requests++; state.usage.estimatedTokens += Core.estimateTokens(context + reply);
-      codeLog("ai", `${codeUi.aiAction} completed for ${file.path}${codeUi.proposal ? "; proposal awaiting review" : ""}.`);
-      logActivity("code", `AI ${codeUi.aiAction} completed in Code Studio.`);
+      codeLog("ai", `${action} completed for ${filePath}${codeUi.proposal ? "; proposal awaiting review" : ""}.`);
+      logActivity("code", `AI ${action} completed in Code Studio.`);
       toast(codeUi.proposal ? "AI proposal ready for diff review." : "AI coding task complete.", "success");
     } catch (error) {
       codeUi.aiOutput = controller.signal.aborted ? "AI coding task cancelled." : `AI coding task failed: ${error.message}`;
@@ -1934,8 +2098,11 @@
         try {
           codeCheckpoint("Before search and replace");
           const result = Core.codeReplace(project, query.value, replacement.value, { regex: regex.box.checked, caseSensitive: caseSensitive.box.checked, fileId: all ? "" : file && file.id });
-          Object.assign(project, result.project); codeLog("edit", `Replaced ${result.replacements} matches${all ? " across project" : " in active file"}.`);
-          save(true); render(); toast(`${result.replacements} replacements made as unsaved drafts.`, "success");
+          Object.assign(project, result.project);
+          codeUi.proposal = null; codeUi.undoStack = []; codeUi.redoStack = [];
+          codeLog("edit", `Replaced ${result.replacements} matches${all ? " across project" : " in active file"}.`);
+          save(true); render();
+          toast(`${result.replacements} replacements made as unsaved drafts.${result.skippedFiles ? ` ${result.skippedFiles} file(s) skipped over the size limit.` : ""}`, "success");
         } catch (error) { toast(error.message, "error"); }
       };
       if (all) confirmAction("Replace across project", "This changes matching drafts in every file. A checkpoint will be created first.", "Replace all", run); else run();
@@ -2004,7 +2171,13 @@
       row.append(el("span", "", `${checkpoint.label} · ${new Date(checkpoint.createdAt).toLocaleString("en-GB")}`),
         button("Restore", "secondary-button compact", () => confirmAction("Restore checkpoint", "Current drafts will be replaced. A new checkpoint of the current state will be created first.", "Restore", () => {
           codeCheckpoint("Before checkpoint restore");
+          const secretFiles = project.files.filter((item) => Core.isSecretCodePath(item.path));
           project.files = checkpoint.files.map((item) => Core.normalizeCodeFile({ path: item.path, content: item.content, draft: item.content })).filter(Boolean);
+          for (const secretFile of secretFiles) {
+            if (!project.files.some((item) => item.path.toLowerCase() === secretFile.path.toLowerCase())) project.files.push(secretFile);
+          }
+          project.files.sort((a,b) => a.path.localeCompare(b.path));
+          codeUi.proposal = null; codeUi.undoStack = []; codeUi.redoStack = [];
           project.openFileIds = project.files[0] ? [project.files[0].id] : []; project.activeFileId = project.openFileIds[0] || "";
           codeLog("checkpoint", `Restored checkpoint ${checkpoint.label}.`); save(true); render(); toast("Checkpoint restored.", "success");
         })));
@@ -2022,6 +2195,7 @@
   }
   function approveCodeMcpCall(server, toolName, argsText) {
     if (!server || !toolName) { toast("Choose an MCP server and discovered tool first.", "error"); return; }
+    if (!server.enabled) { toast("This MCP server is disabled. Enable it before execution.", "error"); return; }
     let args; try { args = JSON.parse(argsText || "{}"); } catch { toast("MCP arguments must be valid JSON.", "error"); return; }
     if (!args || typeof args !== "object" || Array.isArray(args)) { toast("MCP arguments must be a JSON object.", "error"); return; }
     const command = typeof args.command === "string" ? args.command : "";
@@ -2075,6 +2249,8 @@
       button("Export JSON", "secondary-button compact", () => download(`${project.name}-agentforge-project.json`, JSON.stringify(Core.exportCodeProject(project), null, 2))),
       button("Export ZIP", "secondary-button compact", () => downloadBlob(`${project.name}.zip`, new Blob([Core.createStoredZip(project.files.map((item) => ({ path: item.path, content: item.draft })))], { type: "application/zip" }))),
       button("Delete project", "danger-button compact", () => confirmAction("Delete project", `Delete ${project.name} and its local drafts? Export first if you need a copy.`, "Delete", () => {
+        if (codeRun && codeRun.projectId === project.id) codeRun.controller.abort();
+        codeUi.proposal = null; codeUi.undoStack = []; codeUi.redoStack = [];
         state.codeProjects = state.codeProjects.filter((item) => item.id !== project.id);
         if (!state.codeProjects.length) state.codeProjects = [Core.codeProjectTemplate("blank")];
         state.settings.activeCodeProjectId = state.codeProjects[0].id; save(true); render(); toast("Project deleted.", "success");
@@ -2098,6 +2274,9 @@
       button("Duplicate", "secondary-button compact", () => codeFileModal(file, true)),
       button("Delete", "danger-button compact", () => confirmAction("Delete file", `Delete ${file.path}? A checkpoint will be created first.`, "Delete", () => {
         codeCheckpoint(`Before deleting ${file.path}`);
+        if (codeUi.proposal && codeUi.proposal.targetPath === file.path) codeUi.proposal = null;
+        codeUi.undoStack = codeUi.undoStack.filter((item) => item.fileId !== file.id);
+        codeUi.redoStack = codeUi.redoStack.filter((item) => item.fileId !== file.id);
         project.files = project.files.filter((item) => item.id !== file.id);
         project.openFileIds = project.openFileIds.filter((id) => id !== file.id);
         project.activeFileId = project.openFileIds[0] || (project.files[0] && project.files[0].id) || "";
@@ -2119,14 +2298,14 @@
 
   function renderTools(main) {
     main.append(pageHead("Tools & MCP", "Use safe built-in tools or connect remote MCP servers over Streamable HTTP.", [
-      button("Add MCP server", "primary-button", () => editMcpServer(null))
+      button("Add MCP server", "primary-button", () => { if (!atLimit(state.mcpServers, Core.LIMITS.mcpServers, "MCP server")) editMcpServer(null); })
     ]));
     const grid = el("div", "grid two");
     const calcCard = el("section", "card");
-    const expression = input("", "text", "Example: sqrt(144) + 15% * 200");
+    const expression = input("", "text", "Example: sqrt(144) + 15% * 200 (modulo: 10 % 3)");
     const calcResult = el("p", "code", "Result will appear here.");
     calcCard.append(el("h3", "", "Calculator"), field("Expression", expression), button("Calculate", "primary-button", () => {
-      try { calcResult.textContent = String(Core.calculate(expression.value.replace(/(\d+(?:\.\d+)?)%/g, "($1/100)"))); state.usage.toolCalls++; logActivity("tool", "Calculator used."); save(); }
+      try { calcResult.textContent = String(Core.calculate(expression.value.replace(/(\d+(?:\.\d+)?)%(?=\s*(?:[-+*/)]|$))/g, "($1/100)"))); state.usage.toolCalls++; logActivity("tool", "Calculator used."); save(); }
       catch (error) { calcResult.textContent = error.message; }
     }), calcResult);
     const textCard = el("section", "card");
@@ -2148,16 +2327,19 @@
     }));
     grid.append(calcCard, textCard, timeCard, noteCard);
     main.append(grid);
-    const mcpHead = pageHead("Remote MCP servers", "Streamable HTTP only on Android and web. Desktop stdio servers require a separate bridge. Tool calls require approval when enabled.");
+    const mcpHead = pageHead("Remote MCP servers", "Streamable HTTP only on Android and web. Desktop stdio servers require a separate bridge. Every tool call requires explicit approval.");
     main.append(mcpHead);
     if (!state.mcpServers.length) main.append(el("div", "empty", "No MCP servers connected yet."));
     const serverGrid = el("div", "grid two");
     for (const server of state.mcpServers) {
       const card = el("article", "card");
-      card.append(el("h3", "", server.name), el("p", "muted", server.url || "Invalid URL"), el("p", "", `${server.tools.length} tools discovered`));
+      card.append(el("h3", "", server.name), el("p", "muted", server.url || "Invalid URL"),
+        el("p", "", `${server.tools.length} tools discovered${server.enabled ? "" : " · Disabled"}`));
       const actions = el("div", "row");
       actions.append(
-        button("Connect & list tools", "primary-button compact", () => connectMcp(server)),
+        button(activeRun && activeRun.kind.startsWith("mcp") ? "Cancel MCP run" : "Connect & list tools", "primary-button compact", () => {
+          if (activeRun && activeRun.kind.startsWith("mcp")) cancelActiveRun(); else connectMcp(server);
+        }),
         button("Edit", "secondary-button compact", () => editMcpServer(server)),
         button("Delete", "danger-button compact", () => confirmAction("Delete MCP server", `Delete ${server.name}?`, "Delete", () => { state.mcpServers = state.mcpServers.filter((item) => item.id !== server.id); save(true); render(); }))
       );
@@ -2167,7 +2349,9 @@
         for (const tool of server.tools.slice(0, 100)) {
           const item = el("div", "card");
           item.append(el("strong", "", tool.name), el("p", "muted", tool.description || "No description."));
-          item.append(button("Call tool", "secondary-button compact", () => callMcpTool(server, tool)));
+          const callButton = button("Call tool", "secondary-button compact", () => callMcpTool(server, tool));
+          callButton.disabled = !server.enabled;
+          item.append(callButton);
           list.append(item);
         }
         card.append(list);
@@ -2202,6 +2386,7 @@
     openModal(existing ? "Edit MCP server" : "Add MCP server", content, { isDirty: () => snapshot() !== initial });
   }
   async function connectMcp(server) {
+    if (!server.enabled) { toast("This MCP server is disabled. Enable it before connecting.", "error"); return; }
     if (activeRun) { toast("Another run is already active.", "error"); return; }
     const controller = new AbortController();
     const client = new Core.McpClient(server, { timeoutMs: 30000 });
@@ -2222,6 +2407,7 @@
     }
   }
   function callMcpTool(server, tool) {
+    if (!server.enabled) { toast("This MCP server is disabled. Enable it before calling tools.", "error"); return; }
     const content = el("div");
     const args = textarea("{}", "JSON object arguments");
     const result = el("pre", "code", "Result will appear here.");
@@ -2253,12 +2439,10 @@
           save(true);
         }
       };
-      if (state.settings.requireToolApproval) {
-        showChoice("Approve MCP tool call", `Server: ${server.name}\nTool: ${tool.name}\nArguments: ${JSON.stringify(parsed).slice(0, 1000)}`, [
-          ["Cancel", "secondary-button", () => {}],
-          ["Approve & call", "primary-button", execute]
-        ], true);
-      } else execute();
+      showChoice("Approve MCP tool call", `Server: ${server.name}\nTool: ${tool.name}\nArguments: ${JSON.stringify(parsed).slice(0, 1000)}`, [
+        ["Cancel", "secondary-button", () => {}],
+        ["Approve & call", "primary-button", execute]
+      ], true);
     }));
     content.append(row, result);
     openModal(`Call ${tool.name}`, content, { subtitle: server.name });
@@ -2293,11 +2477,13 @@
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    objectUrls.add(url);
+    const timer = setTimeout(() => { downloadTimers.delete(timer); objectUrls.delete(url); URL.revokeObjectURL(url); }, 1000);
+    downloadTimers.add(timer);
   }
   function renderSettings(main) {
     main.append(pageHead("Settings", "Providers, privacy, backup, and data controls.", [
-      button("Add provider", "primary-button", () => editProvider(null))
+      button("Add provider", "primary-button", () => { if (!atLimit(state.providers, Core.LIMITS.providers, "Provider")) editProvider(null); })
     ]));
     const warning = el("section", "card");
     warning.append(el("h3", "", "API key storage"), el("p", "", "API keys and MCP authorization headers are stored in this browser or app profile so providers can connect. They are excluded from exports, but anyone with access to this unlocked device profile may be able to read them. Use restricted keys and remove them when they are no longer needed."));
@@ -2320,9 +2506,27 @@
     main.append(grid);
     const preferences = el("section", "card");
     preferences.append(el("h3", "", "Preferences"));
-    const approval = checkbox("Require approval before MCP tool calls", state.settings.requireToolApproval);
-    approval.box.addEventListener("change", () => { state.settings.requireToolApproval = approval.box.checked; save(true); toast("Preference saved.", "success"); });
-    preferences.append(approval.label);
+    const theme = select([["dark", "Dark — glossy black, gold, and red"], ["light", "Light — warm ivory, gold, and red"]], state.settings.theme);
+    theme.setAttribute("aria-label", "Theme");
+    theme.addEventListener("change", () => {
+      state.settings.theme = theme.value === "light" ? "light" : "dark";
+      save(true); render(); toast("Theme saved.", "success");
+    });
+    preferences.append(field("Theme", theme),
+      el("p", "muted", "MCP tool calls always require explicit approval. This safety rule cannot be disabled."));
+    const storageLine = el("p", "muted", "Local workspace size: calculating…");
+    preferences.append(storageLine);
+    try {
+      const bytes = new Blob([JSON.stringify(state)]).size;
+      storageLine.textContent = `Local workspace size: ${(bytes / 1024).toFixed(1)} KB in browser storage. Export a backup before large imports or device changes.`;
+      if (navigator.storage && navigator.storage.estimate) {
+        navigator.storage.estimate().then((estimate) => {
+          if (estimate && estimate.quota) {
+            storageLine.textContent += ` Browser quota estimate: ${(estimate.quota / 1048576).toFixed(0)} MB.`;
+          }
+        }).catch(() => {});
+      }
+    } catch { storageLine.textContent = "Local workspace size is unavailable in this browser."; }
     main.append(preferences);
     const data = el("section", "card");
     data.append(el("h3", "", "Backup and data"));
@@ -2334,11 +2538,9 @@
         save(true); toast("Backup exported. Secrets were excluded.", "success");
       }),
       button("Import backup", "secondary-button", importBackup),
-      button("Delete all local data", "danger-button", () => confirmAction("Delete all local data", "Delete agents, conversations, memory, knowledge, tasks, workflows, providers, MCP servers, and activity from this device? This cannot be undone.", "Delete all", () => {
-        cancelActiveRun();
-        state = Core.defaultState();
-        try { localStorage.removeItem(DRAFT_KEY); } catch { /* Ignore unavailable storage. */ }
-        save(true); navigate("chat", false); toast("All local data deleted.", "success");
+      button("Delete all local data", "danger-button", () => confirmAction("Delete all local data", "Delete agents, conversations, memory, knowledge, tasks, workflows, providers, MCP servers, media, prompts, code projects, and activity from this device? This cannot be undone.", "Delete all", () => {
+        resetWorkspace(Core.defaultState(), "All local data deleted.");
+        toast("All local data deleted.", "success");
       }))
     );
     data.append(actions, el("p", "muted", "Imports are validated and capped. Imported API keys and MCP authorization headers are removed."));
@@ -2416,14 +2618,37 @@
       try {
         const imported = Core.parseImport(await file.text());
         confirmAction("Replace local data", "Importing will replace the current local workspace. Secrets in the file will be removed. Continue?", "Import", () => {
-          cancelActiveRun();
-          state = imported;
-          logActivity("data", "Backup imported.");
-          save(true); navigate("chat", false); toast("Backup imported.", "success");
+          resetWorkspace(imported, "Backup imported.");
+          toast("Backup imported.", "success");
         });
       } catch (error) { toast(error.message, "error"); }
     });
     picker.click();
+  }
+  function resetWorkspace(nextState, message) {
+    workspaceEpoch++;
+    cancelActiveRun();
+    cancelMediaRun();
+    if (codeRun) codeRun.controller.abort();
+    codeRun = null; activeRun = null; mediaRun = null;
+    clearTimeout(codeTimer);
+    codeUi.proposal = null; codeUi.undoStack = []; codeUi.redoStack = []; codeUi.aiOutput = "";
+    pendingCreatePrompt = "";
+    searchTerms = {}; listLimits = {};
+    while (modalStack.length) closeModal(true);
+    state = nextState;
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+      const draftKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith("agentforge.prompt-draft.")) draftKeys.push(key);
+      }
+      for (const key of draftKeys) localStorage.removeItem(key);
+    } catch { /* Ignore unavailable storage. */ }
+    logActivity("data", message);
+    save(true);
+    navigate("chat", false, true);
   }
   function cleanup() {
     if (disposed) return;
@@ -2433,13 +2658,15 @@
     if (codeRun) codeRun.controller.abort();
     codeRun = null;
     clearTimeout(codeTimer);
+    for (const timer of downloadTimers) clearTimeout(timer);
+    downloadTimers.clear();
     for (const url of objectUrls) URL.revokeObjectURL(url);
     objectUrls.clear();
     if (activeRun && activeRun.client) activeRun.client.close();
     clearTimeout(saveTimer);
     for (const timer of toastTimers) clearTimeout(timer);
     toastTimers.clear();
-    closeModal(true);
+    while (modalStack.length) closeModal(true);
     closeDrawer();
     save(true);
   }
@@ -2451,9 +2678,10 @@
     }
     history.replaceState({ agentForgeView: currentView }, "", `#${currentView}`);
     $("#menu-button").addEventListener("click", openDrawer);
-    $("#drawer-backdrop").addEventListener("click", closeDrawer);
+    $("#drawer-backdrop").addEventListener("click", () => closeDrawer(true));
     $("#back-button").addEventListener("click", goBack);
     $("#new-chat-button").addEventListener("click", () => {
+      if (currentView === "code" && codeDirtyFiles().length) { navigate("chat"); return; }
       state.settings.activeConversationId = "";
       activeConversation(true);
       save(true);
@@ -2473,7 +2701,9 @@
           return;
         }
         currentView = view;
-        if (viewHistory[viewHistory.length - 1] !== view) viewHistory.push(view);
+        const existingIndex = viewHistory.lastIndexOf(view);
+        if (existingIndex >= 0) viewHistory = viewHistory.slice(0, existingIndex + 1);
+        else viewHistory.push(view);
         render();
       }
     });
@@ -2483,18 +2713,53 @@
       if (currentView === "code" && (event.ctrlKey || event.metaKey) && event.key === "`") { event.preventDefault(); codeUi.panel = "tools"; render(); return; }
       if (event.key === "Escape") {
         if (modalCleanup) modalCleanup.requestClose();
-        else if ($(".sidebar").classList.contains("open")) closeDrawer();
+        else if ($(".sidebar").classList.contains("open")) closeDrawer(true);
       }
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") save(true);
     });
     window.addEventListener("pagehide", cleanup);
-    window.addEventListener("beforeunload", () => { cancelActiveRun(); save(true); });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted && disposed) {
+        disposed = false;
+        render();
+        processMediaQueue();
+      }
+    });
+    window.addEventListener("beforeunload", () => save(true));
+    window.addEventListener("resize", syncDrawerAccessibility);
     if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
-      window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}), { once: true });
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("sw.js").then((registration) => {
+          registration.addEventListener("updatefound", () => {
+            const worker = registration.installing;
+            if (!worker) return;
+            worker.addEventListener("statechange", () => {
+              if (worker.state === "installed" && navigator.serviceWorker.controller) {
+                showChoice("Update available", "A new AgentForge version is ready. Reload now to use it? Unsaved code drafts are autosaved locally.", [
+                  ["Later", "secondary-button", () => {}],
+                  ["Reload now", "primary-button", () => {
+                    let reloaded = false;
+                    navigator.serviceWorker.addEventListener("controllerchange", () => {
+                      if (!reloaded) { reloaded = true; location.reload(); }
+                    });
+                    worker.postMessage({ type: "SKIP_WAITING" });
+                    setTimeout(() => { if (!reloaded) location.reload(); }, 1500);
+                  }]
+                ]);
+              }
+            });
+          });
+        }).catch(() => {});
+      }, { once: true });
     }
+    syncDrawerAccessibility();
     render();
+    if (corruptStateQuarantined) {
+      toast("Stored workspace data was unreadable. A quarantined copy was kept in local storage and a clean workspace was started. Export a backup after checking your data.", "error");
+    }
+    processMediaQueue();
   }
   init();
 })();

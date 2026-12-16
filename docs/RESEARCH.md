@@ -102,3 +102,21 @@ Known limitations:
 - Syntax highlighting is a safe preview tokenizer, not a complete parser for every language.
 - GitHub import does not authenticate, so private repositories and high-volume imports are intentionally unsupported.
 - Browser storage quotas limit total local project size; export JSON/ZIP backups for large work.
+
+## Deep bug-hunt pass research (2026-12-16)
+
+Sources reviewed before changes; no third-party code or text was copied:
+
+- MCP specification and security model: hosts must obtain user consent before tool calls and treat server tool descriptions as untrusted; Streamable HTTP replies may be JSON or SSE. Sources: https://modelcontextprotocol.io/specification/draft/server/tools and the search-reviewed summaries at https://aitanyan.com/wiki/concepts/mcp-in-practice/ . Decision: approval is mandatory and cannot be disabled; disabled servers are enforced; discovery follows `nextCursor` pagination with caps.
+- PWA installability and service workers: manifest icons must declare real files/types/sizes, maskable icons need a safe zone, precache only the shell, and update activation should be deliberate. Sources reviewed: https://yeshbe.com/blog/shipping-an-installable-pwa-manifest-service-workers-updates and https://ghalumyan.dev/learn/pwa-service-workers . Decision: correct PNG manifest entries, small shell precache, navigation-only offline fallback, user-approved update activation.
+- Browser storage and XSS: any script in the origin can read web storage, stored/imported/provider data is untrusted, and HTML sinks must be avoided. Source reviewed: https://cheatsheetseries.owasp.org/cheatsheets/Browser_Extension_Vulnerabilities_Cheat_Sheet.html . Decision: keep text-node rendering and CSP, expand secret redaction, reject script-bearing SVG data URLs, quarantine corrupt storage.
+- Electron security checklist: context isolation, sandboxing, no Node integration, permission handling, and navigation/window limits. Source reviewed: https://baf9f2c8.electron-website.pages.dev/docs/latest/tutorial/security/ . Decision: deny all permission requests/checks and allow navigation only to the packaged entry page.
+- WCAG 2.2 accessibility: modal focus containment and return, visible focus, and 44 px touch targets as the practical goal. Source reviewed: https://ui.codeatlas.com.br/docs/concepts/targets-and-focus/ . Decision: stacked modal focus management, drawer inert state, 44 px targets, progressbar semantics.
+- Competitor patterns: Open WebUI and LibreChat combine multi-provider chat, agents, memory/knowledge, prompt libraries, and MCP, but require server deployment. Sources reviewed: https://deliberate.world/posts/openwebui-vs-librechat-i-ran-both-so-you-dont-have-to/ and https://stribog.com/blog/librechat-vs-open-webui-self-hosted-chat-frontend-local-models . Decision: keep AgentForge local-first and dependency-free; differentiate with Code Studio diff review, checkpoints, and honest provider capability states instead of simulating server features.
+
+Decisions from this pass:
+
+- A diff proposal is valid only for the project and exact base content it was generated from. Stale proposals are blocked, never merged silently.
+- Import is a trust boundary with shape validation: a JSON file that is not an AgentForge backup is rejected before any data replacement.
+- Response size limits must apply while streaming the body, inside the same timeout and cancellation scope as the request.
+- Packaging must stage an explicit asset list. Copying a repository root into a mobile or desktop bundle leaks documentation/tests and bloats the artifact.
