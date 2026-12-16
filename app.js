@@ -14,6 +14,7 @@
     ["prompts", "Prompts", "Saved prompt library and templates", "▣"],
     ["tools", "Tools & MCP", "Built-in tools and remote MCP servers", "⚙"],
     ["activity", "Activity", "Usage and local activity log", "↗"],
+    ["support", "Pro / Support", "Plan, license key, sponsor, and support", "★"],
     ["settings", "Settings", "Providers, data, and privacy", "☰"]
   ];
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -40,6 +41,18 @@
     commandGoal: "", commandText: "", mcpServerId: "", mcpToolName: "", mcpArgs: "{}", collapsedFolders: new Set() };
   let codeTimer = 0;
   let codeRun = null;
+  let navBuilt = false;
+  let drawerTimer = 0;
+  let draftTimer = 0;
+  let seenMessageIds = new Set();
+  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  /* Motion law: animate everything with transform/opacity only; reduced motion always wins. */
+  function reducedMotion() {
+    if (state.settings.motion === "reduced") return true;
+    if (state.settings.motion === "full") return false;
+    return reducedMotionQuery.matches;
+  }
+  function exitDelay(ms) { return reducedMotion() ? 0 : ms; }
 
   function loadState() {
     let raw = null;
@@ -59,10 +72,80 @@
       return Core.defaultState();
     }
   }
+  /* Generated media bytes are kept in IndexedDB, not localStorage: a single
+     8 MB asset would otherwise exhaust the ~5 MB localStorage quota and make
+     every workspace save fail. Local state keeps metadata + stored flag. */
+  const persistedMedia = new Set();
+  let mediaDbPromise = null;
+  function mediaDb() {
+    if (!mediaDbPromise) {
+      mediaDbPromise = new Promise((resolve, reject) => {
+        if (!("indexedDB" in window)) { reject(new Error("IndexedDB unavailable.")); return; }
+        const request = indexedDB.open("agentforge-media", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("assets");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error("IndexedDB unavailable."));
+      }).catch((error) => { mediaDbPromise = null; throw error; });
+    }
+    return mediaDbPromise;
+  }
+  async function mediaStore(mode, action) {
+    const db = await mediaDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("assets", mode);
+      const request = action(tx.objectStore("assets"));
+      tx.oncomplete = () => resolve(request && request.result);
+      tx.onerror = () => reject(tx.error || new Error("Media storage failed."));
+      tx.onabort = () => reject(tx.error || new Error("Media storage aborted."));
+    });
+  }
+  async function persistMediaAsset(asset) {
+    if (!asset || !asset.url || !asset.url.startsWith("data:")) return;
+    try {
+      await mediaStore("readwrite", (store) => store.put(asset.url, asset.id));
+      persistedMedia.add(asset.id);
+      asset.stored = true;
+    } catch {
+      toast("Media could not be stored in IndexedDB; it is kept in local storage and may exceed the quota. Export or download it soon.", "error");
+    }
+  }
+  async function hydrateMedia() {
+    try {
+      const records = await mediaStore("readonly", (store) => store.getAllKeys());
+      const keys = new Set(Array.isArray(records) ? records : []);
+      let migrated = false;
+      for (const asset of state.mediaAssets) {
+        if (asset.url && asset.url.startsWith("data:") && !persistedMedia.has(asset.id)) {
+          await persistMediaAsset(asset);
+          migrated = migrated || persistedMedia.has(asset.id);
+        } else if (!asset.url && keys.has(asset.id)) {
+          const url = await mediaStore("readonly", (store) => store.get(asset.id));
+          if (typeof url === "string" && Core.validMediaUrl(url)) {
+            asset.url = url; asset.stored = true; persistedMedia.add(asset.id);
+          }
+        }
+      }
+      if (migrated) save(true);
+      if (currentView === "create" && !disposed) render();
+    } catch { /* IndexedDB unavailable: media stays in localStorage as before. */ }
+  }
+  async function syncMediaStore() {
+    persistedMedia.clear();
+    try { await mediaStore("readwrite", (store) => store.clear()); } catch { return; }
+    for (const asset of state.mediaAssets) await persistMediaAsset(asset);
+    save(true);
+  }
   function save(immediate = false) {
     const write = () => {
       saveTimer = 0;
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+      try {
+        const serializable = persistedMedia.size ? {
+          ...state,
+          mediaAssets: state.mediaAssets.map((asset) => persistedMedia.has(asset.id) && asset.url && asset.url.startsWith("data:")
+            ? { ...asset, url: "", stored: true } : asset)
+        } : state;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
+      }
       catch {
         const now = Date.now();
         if (now - lastSaveErrorAt > 30000) {
@@ -122,9 +205,19 @@
     return { label, box };
   }
   function toast(message, type = "info") {
-    const node = el("div", `toast ${type}`, message);
-    $("#toast-root").append(node);
-    const timer = setTimeout(() => { toastTimers.delete(timer); node.remove(); }, 4600);
+    const root = $("#toast-root");
+    /* Cap the stack so rapid feedback never piles up layers. */
+    while (root.children.length >= 4) root.firstElementChild.remove();
+    const node = el("div", `toast ${type}`);
+    node.append(el("span", "toast-icon", type === "success" ? "✓" : type === "error" ? "!" : "i"),
+      el("span", "toast-text", message));
+    root.append(node);
+    const timer = setTimeout(() => {
+      toastTimers.delete(timer);
+      node.classList.add("toast-out");
+      const removeTimer = setTimeout(() => { toastTimers.delete(removeTimer); node.remove(); }, exitDelay(220));
+      toastTimers.add(removeTimer);
+    }, 4600);
     toastTimers.add(timer);
   }
   function logActivity(type, message) {
@@ -158,12 +251,18 @@
   }
   function renderNav() {
     const nav = $("#main-nav");
-    nav.replaceChildren();
-    for (const [view, label, , icon] of VIEWS) {
-      const node = button("", "nav-button", () => navigate(view));
-      node.append(el("span", "nav-icon", icon), el("span", "", label));
-      if (view === currentView) node.setAttribute("aria-current", "page");
-      nav.append(node);
+    if (!navBuilt) {
+      navBuilt = true;
+      for (const [view, label, , icon] of VIEWS) {
+        const node = button("", "nav-button", () => navigate(view));
+        node.dataset.view = view;
+        node.append(el("span", "nav-icon", icon), el("span", "", label));
+        nav.append(node);
+      }
+    }
+    for (const node of nav.children) {
+      if (node.dataset.view === currentView) node.setAttribute("aria-current", "page");
+      else node.removeAttribute("aria-current");
     }
   }
   function navigate(view, push = true, force = false) {
@@ -182,7 +281,8 @@
       history.pushState({ agentForgeView: view }, "", `#${view}`);
     }
     closeDrawer();
-    render();
+    render("forward");
+    window.scrollTo(0, 0);
     return true;
   }
   function goBack() {
@@ -200,7 +300,8 @@
       viewHistory.pop();
       currentView = viewHistory[viewHistory.length - 1];
       history.replaceState({ agentForgeView: currentView }, "", `#${currentView}`);
-      render();
+      render("back");
+      window.scrollTo(0, 0);
     } else {
       navigate("chat", false);
     }
@@ -213,8 +314,11 @@
     else { sidebar.removeAttribute("inert"); sidebar.removeAttribute("aria-hidden"); }
   }
   function openDrawer() {
+    clearTimeout(drawerTimer);
     $(".sidebar").classList.add("open");
-    $("#drawer-backdrop").hidden = false;
+    const backdrop = $("#drawer-backdrop");
+    backdrop.hidden = false;
+    backdrop.classList.remove("backdrop-out");
     $("#menu-button").setAttribute("aria-expanded", "true");
     syncDrawerAccessibility();
     const first = $(".nav-button", $(".sidebar"));
@@ -223,7 +327,12 @@
   function closeDrawer(returnFocus = false) {
     const wasOpen = $(".sidebar").classList.contains("open");
     $(".sidebar").classList.remove("open");
-    $("#drawer-backdrop").hidden = true;
+    const backdrop = $("#drawer-backdrop");
+    if (!backdrop.hidden && wasOpen) {
+      backdrop.classList.add("backdrop-out");
+      clearTimeout(drawerTimer);
+      drawerTimer = setTimeout(() => { backdrop.hidden = true; backdrop.classList.remove("backdrop-out"); }, exitDelay(200));
+    } else backdrop.hidden = true;
     $("#menu-button").setAttribute("aria-expanded", "false");
     syncDrawerAccessibility();
     if (returnFocus && wasOpen) $("#menu-button").focus();
@@ -263,13 +372,18 @@
         }
         closeModal(true);
       },
-      close() {
+      close(immediate = false) {
         if (closed) return;
         closed = true;
         document.removeEventListener("keydown", onKeydown, true);
-        backdrop.remove();
         if (options.onClose) { try { options.onClose(); } catch { /* Cleanup must not block closing. */ } }
         if (previouslyFocused && previouslyFocused.focus && document.contains(previouslyFocused)) previouslyFocused.focus();
+        const delay = immediate ? 0 : exitDelay(190);
+        if (!delay) { backdrop.remove(); return; }
+        backdrop.classList.add("modal-closing");
+        backdrop.setAttribute("aria-hidden", "true");
+        backdrop.inert = true;
+        setTimeout(() => backdrop.remove(), delay);
       }
     };
     function onKeydown(event) {
@@ -294,13 +408,13 @@
     });
     return modal;
   }
-  function closeModal(force = false) {
+  function closeModal(force = false, immediate = false) {
     const entry = modalStack[modalStack.length - 1];
     if (!entry) return;
     if (!force) { entry.requestClose(); return; }
     modalStack.pop();
     modalCleanup = modalStack[modalStack.length - 1] || null;
-    entry.close();
+    entry.close(immediate);
     // Discard-choice closes the choice first, then the dirty modal beneath it.
     if (entry.isDiscardChoice && modalStack.length) closeModal(true);
   }
@@ -365,18 +479,30 @@
       render();
     });
   }
-  function render() {
+  function render(direction = "") {
     if (disposed) return;
     document.documentElement.dataset.theme = state.settings.theme === "light" ? "light" : "dark";
+    document.documentElement.dataset.motion = state.settings.motion || "system";
     const [, title, subtitle] = VIEWS.find(([name]) => name === currentView) || VIEWS[0];
-    $("#view-title").textContent = title;
-    $("#view-subtitle").textContent = subtitle;
+    const titleNode = $("#view-title"), subtitleNode = $("#view-subtitle");
+    if (titleNode.textContent !== title) titleNode.textContent = title;
+    if (subtitleNode.textContent !== subtitle) subtitleNode.textContent = subtitle;
     renderNav();
     const main = $("#main");
     main.replaceChildren();
     main.classList.toggle("code-main", currentView === "code");
-    const views = { chat: renderChat, agents: renderAgents, memory: renderMemory, knowledge: renderKnowledge, tasks: renderTasks, code: renderCodeStudio, create: renderCreate, prompts: renderPrompts, tools: renderTools, activity: renderActivity, settings: renderSettings };
-    views[currentView](main);
+    const views = { chat: renderChat, agents: renderAgents, memory: renderMemory, knowledge: renderKnowledge, tasks: renderTasks, code: renderCodeStudio, create: renderCreate, prompts: renderPrompts, tools: renderTools, activity: renderActivity, support: renderSupport, settings: renderSettings };
+    if (!direction || reducedMotion()) { views[currentView](main); return; }
+    const wrap = el("div", direction === "back" ? "view-enter view-enter-back" : "view-enter");
+    main.append(wrap);
+    views[currentView](wrap);
+    /* Stagger only the first screenful; animating hundreds of nodes causes jank. */
+    const items = wrap.querySelectorAll(".card, .list-item, .feature-row, .empty");
+    const count = Math.min(items.length, 18);
+    for (let i = 0; i < count; i++) {
+      items[i].classList.add("enter-item");
+      items[i].style.animationDelay = `${Math.min(i * 28, 280)}ms`;
+    }
   }
 
   function contextFor(agent, prompt) {
@@ -431,58 +557,288 @@
       if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
     }
   }
-  async function runProviderMessages(agent, messages, signal, onStatus, systemOverride = "") {
+  /* Streaming provider call with byte/content caps and an idle timeout that
+     resets on every chunk, so long answers are not killed by a total timer
+     while a stalled connection still times out. Cancellation aborts the
+     fetch and cancels the reader; partial content stays with the caller. */
+  async function streamProviderOnce(provider, messages, tools, signal, onDelta, allowStream = true) {
+    const isOllama = provider.type === "ollama";
+    const headers = { "Content-Type": "application/json" };
+    if (!isOllama && provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+    const body = isOllama
+      ? { model: provider.model, messages, stream: allowStream, options: { temperature: provider.temperature, num_predict: provider.maxTokens } }
+      : { model: provider.model, messages, temperature: provider.temperature, max_tokens: provider.maxTokens, stream: allowStream };
+    if (tools && tools.length) body.tools = tools;
+    const url = isOllama ? `${provider.baseUrl}/api/chat` : `${provider.baseUrl}/chat/completions`;
+    const controller = new AbortController();
+    let idleTimer = 0;
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => controller.abort(new Error("Provider stopped responding (idle timeout).")), provider.timeoutMs);
+    };
+    const onAbort = () => controller.abort(signal.reason);
+    if (signal) {
+      if (signal.aborted) controller.abort(signal.reason);
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+    armIdle();
+    let reader = null;
+    try {
+      const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal });
+      const declared = Number(response.headers.get("content-length")) || 0;
+      if (declared > 5 * 1024 * 1024) { controller.abort(new Error("Response is too large.")); throw new Error("Response is too large."); }
+      let content = "";
+      let calls = [];
+      const handleEvent = (event) => {
+        const delta = Core.streamEventDelta(event, provider.type);
+        if (delta.content) {
+          content = (content + delta.content).slice(0, Core.LIMITS.text);
+          if (onDelta) onDelta(content);
+        }
+        if (delta.fragments.length) calls = Core.mergeToolCallFragments(calls, delta.fragments);
+      };
+      const contentType = response.headers.get("content-type") || "";
+      const streaming = allowStream && (isOllama ? !contentType.includes("application/json") : contentType.includes("text/event-stream"));
+      if (!response.body || typeof response.body.getReader !== "function") {
+        const text = await response.text();
+        if (text.length > 5 * 1024 * 1024) throw new Error("Response is too large.");
+        return parseProviderCompletion(provider, response, text, onDelta);
+      }
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = streaming
+        ? (isOllama ? Core.createNdjsonParser(handleEvent) : Core.createSseParser(handleEvent))
+        : null;
+      let total = 0;
+      let buffered = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        armIdle();
+        total += value.length;
+        if (total > 5 * 1024 * 1024) { await reader.cancel(); throw new Error("Response is too large."); }
+        const chunk = decoder.decode(value, { stream: true });
+        if (parser) parser.push(chunk);
+        else buffered += chunk;
+      }
+      const tail = decoder.decode();
+      if (parser) { parser.push(tail); parser.flush(); }
+      else buffered += tail;
+      if (!response.ok) {
+        let message = `Provider returned HTTP ${response.status}.`;
+        try {
+          const data = JSON.parse(buffered);
+          message = Core.str(data.error && data.error.message, 1000, message);
+        } catch { /* Keep the status message. */ }
+        const error = new Error(Core.redactCodeSecrets(provider.apiKey ? message.split(provider.apiKey).join("[redacted-secret]") : message));
+        error.status = response.status;
+        throw error;
+      }
+      if (!parser) return parseProviderCompletion(provider, response, buffered, onDelta);
+      return { content, toolCalls: Core.normalizeToolCalls(calls) };
+    } finally {
+      clearTimeout(idleTimer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      if (reader) { try { await reader.cancel(); } catch { /* Reader already closed. */ } }
+    }
+  }
+  function parseProviderCompletion(provider, response, text, onDelta) {
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error("Provider returned invalid JSON."); }
+    if (!response.ok) {
+      const rawMessage = Core.str(data.error && data.error.message, 1000, `Provider returned HTTP ${response.status}.`);
+      const error = new Error(Core.redactCodeSecrets(provider.apiKey ? rawMessage.split(provider.apiKey).join("[redacted-secret]") : rawMessage));
+      error.status = response.status;
+      throw error;
+    }
+    const message = provider.type === "ollama" ? data.message : data.choices && data.choices[0] && data.choices[0].message;
+    let content = message && message.content;
+    if (Array.isArray(content)) content = content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
+    content = Core.str(content, Core.LIMITS.text);
+    if (content && onDelta) onDelta(content);
+    const rawCalls = message && Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const calls = rawCalls.map((call, index) => {
+      const fn = call && call.function && typeof call.function === "object" ? call.function : {};
+      return { index, id: Core.str(call && call.id, 100), name: Core.str(fn.name, 128),
+        argumentsText: typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {}) };
+    });
+    return { content, toolCalls: Core.normalizeToolCalls(calls) };
+  }
+  function availableTools(agent) {
+    if (!agent.useTools) return { definitions: [], mcpByName: new Map() };
+    const definitions = Core.builtinToolDefinitions();
+    const mcpByName = new Map();
+    state.mcpServers.forEach((server, serverIndex) => {
+      if (!server.enabled) return;
+      for (const tool of server.tools) {
+        if (definitions.length >= 64) break;
+        const safeName = `mcp_${serverIndex}_${tool.name.replace(/[^A-Za-z0-9_-]/g, "_")}`.slice(0, 64);
+        if (mcpByName.has(safeName)) continue;
+        mcpByName.set(safeName, { server, tool });
+        definitions.push({ type: "function", function: {
+          name: safeName,
+          description: `MCP tool ${tool.name} on ${server.name}. ${Core.str(tool.description, 400)}`,
+          parameters: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object" }
+        } });
+      }
+    });
+    return { definitions, mcpByName };
+  }
+  async function executeToolCall(call, mcpByName, signal) {
+    const args = Core.parseToolArguments(call.argumentsText);
+    const text = (value) => Core.str(String(value), 20000);
+    switch (call.name) {
+      case "calculator":
+        return text(Core.calculate(Core.str(args.expression, 500).replace(/(\d+(?:\.\d+)?)%(?=\s*(?:[-+*/)]|$))/g, "($1/100)")));
+      case "current_datetime":
+        return `${new Date().toLocaleString("en-GB")} (${Intl.DateTimeFormat().resolvedOptions().timeZone || "local time"})`;
+      case "text_transform":
+        return text(Core.transformText(Core.str(args.text, 20000), Core.str(args.mode, 40)));
+      case "search_memory": {
+        const found = Core.searchMemories(state.memories, Core.str(args.query, 1000), 5);
+        return found.length ? found.map((memory) => `- ${memory.text}`).join("\n") : "No matching memories.";
+      }
+      case "search_knowledge": {
+        const found = Core.searchDocuments(state.documents, Core.str(args.query, 1000), 5);
+        return found.length ? found.map((doc) => `[${doc.title}] ${doc.chunk}`).join("\n\n") : "No matching documents.";
+      }
+      case "save_memory": {
+        const value = Core.str(args.text, 20000).trim();
+        if (!value) throw new Error("Memory text is empty.");
+        if (state.memories.length >= Core.LIMITS.memories) throw new Error("Memory limit reached.");
+        state.memories.unshift({ id: Core.id("memory"), text: value, tags: ["agent"], pinned: false, createdAt: Date.now() });
+        save(true);
+        return "Saved to memory.";
+      }
+      case "create_task": {
+        const title = Core.str(args.title, 300).trim();
+        if (!title) throw new Error("Task title is empty.");
+        if (state.tasks.length >= Core.LIMITS.tasks) throw new Error("Task limit reached.");
+        state.tasks.unshift({ id: Core.id("task"), title, notes: Core.str(args.notes, 20000), status: "open", priority: "normal", createdAt: Date.now() });
+        save(true);
+        return `Task created: ${title}`;
+      }
+      default: {
+        const target = mcpByName.get(call.name);
+        if (!target) throw new Error(`Unknown tool: ${call.name}`);
+        const client = new Core.McpClient(target.server, { timeoutMs: 60000 });
+        try {
+          await client.initialize(signal);
+          const output = await client.callTool(target.tool.name, args, signal);
+          return Core.redactCodeSecrets(text(JSON.stringify(output)));
+        } finally { client.close(); }
+      }
+    }
+  }
+  function approveToolCall(call, mcpByName, signal) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+      const target = mcpByName.get(call.name);
+      const where = target ? `MCP server "${target.server.name}", tool "${target.tool.name}"` : `Built-in tool "${call.name}"`;
+      let argsPreview = call.argumentsText || "{}";
+      try { argsPreview = JSON.stringify(Core.parseToolArguments(call.argumentsText), null, 2); } catch { /* Show raw bounded text. */ }
+      const onAbort = () => { closeModal(true); finish(false); };
+      if (signal) {
+        if (signal.aborted) { finish(false); return; }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      showChoice("Approve tool call", `${where}\n\nArguments:\n${argsPreview.slice(0, 1500)}\n\nThe result will be sent back to the provider. Approval is always required.`, [
+        ["Decline", "secondary-button", () => { if (signal) signal.removeEventListener("abort", onAbort); finish(false); }],
+        ["Approve & run", "primary-button", () => { if (signal) signal.removeEventListener("abort", onAbort); finish(true); }]
+      ]);
+    });
+  }
+  async function runProviderMessages(agent, messages, signal, onStatus, systemOverride = "", options = {}) {
     const provider = providerFor(agent);
     const prompt = messages.length ? messages[messages.length - 1].content : "";
     const context = contextFor(agent, prompt);
     if (provider.type === "demo") {
       onStatus("Working offline…");
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(resolve, 350);
-        signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason || new Error("Cancelled.")); }, { once: true });
-      });
-      return Core.demoReply(prompt, context);
+      const reply = Core.demoReply(prompt, context);
+      const chunks = reply.match(/[\s\S]{1,90}/g) || [reply];
+      let shown = "";
+      for (const chunk of chunks) {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 24);
+          signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason || new Error("Cancelled.")); }, { once: true });
+        });
+        shown += chunk;
+        if (options.onDelta) options.onDelta(shown);
+      }
+      return reply;
     }
     if (!provider.baseUrl) throw new Error("Provider URL is missing or unsafe. Use HTTPS, or HTTP on localhost/private network.");
-    messages = [
+    const history = [
       { role: "system", content: systemOverride || systemPrompt(agent, context) },
       ...messages.slice(-30)
     ];
+    const toolset = options.withTools ? availableTools(agent) : { definitions: [], mcpByName: new Map() };
+    let tools = toolset.definitions;
+    let allowStream = true;
     onStatus(`Contacting ${provider.name}…`);
-    let result;
-    if (provider.type === "ollama") {
-      result = await fetchAndRead(`${provider.baseUrl}/api/chat`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: provider.model, messages, stream: false, options: { temperature: provider.temperature, num_predict: provider.maxTokens } })
-      }, provider.timeoutMs, signal, 5 * 1024 * 1024);
-    } else {
-      const headers = { "Content-Type": "application/json" };
-      if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
-      result = await fetchAndRead(`${provider.baseUrl}/chat/completions`, {
-        method: "POST", headers,
-        body: JSON.stringify({ model: provider.model, messages, temperature: provider.temperature, max_tokens: provider.maxTokens })
-      }, provider.timeoutMs, signal, 5 * 1024 * 1024);
+    for (let round = 0; round < 6; round++) {
+      let result;
+      try {
+        result = await streamProviderOnce(provider, history, tools, signal, options.onDelta, allowStream);
+      } catch (error) {
+        /* Some providers reject tools or streaming with 400/404/422. Retry
+           once without tools, then once without streaming, only when no
+           partial content was shown yet. */
+        const rejected = [400, 404, 422].includes(error.status) && !signal.aborted;
+        if (rejected && tools.length) {
+          tools = [];
+          onStatus("Provider rejected tool definitions; retrying without tools…");
+          round--;
+          continue;
+        }
+        if (rejected && allowStream) {
+          allowStream = false;
+          onStatus("Provider rejected streaming; retrying without streaming…");
+          round--;
+          continue;
+        }
+        throw error;
+      }
+      if (!result.toolCalls.length || !tools.length) {
+        if (!result.content.trim()) throw new Error("Provider returned an empty response.");
+        return Core.str(result.content, Core.LIMITS.text);
+      }
+      history.push({ role: "assistant", content: result.content || "", tool_calls: result.toolCalls.map((call) => ({
+        id: call.id, type: "function", function: { name: call.name, arguments: call.argumentsText || "{}" }
+      })) });
+      for (const call of result.toolCalls) {
+        let output;
+        const approved = await approveToolCall(call, toolset.mcpByName, signal);
+        if (signal.aborted) throw signal.reason || new Error("Cancelled.");
+        if (!approved) {
+          output = "The user declined this tool call. Continue without it.";
+          if (options.onToolEvent) options.onToolEvent(`${call.name} (declined)`);
+        } else {
+          onStatus(`Running tool ${call.name}…`);
+          try {
+            output = await executeToolCall(call, toolset.mcpByName, signal);
+            state.usage.toolCalls++;
+            logActivity("tool", `Tool ${call.name} ran after approval.`);
+            if (options.onToolEvent) options.onToolEvent(`${call.name} (approved)`);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            output = `Tool error: ${Core.redactCodeSecrets(Core.str(error.message, 1000, "Tool failed."))}`;
+            if (options.onToolEvent) options.onToolEvent(`${call.name} (error)`);
+          }
+        }
+        history.push({ role: "tool", tool_call_id: call.id, content: Core.str(output, 20000) });
+      }
+      if (options.onDelta) options.onDelta("");
+      onStatus(`Contacting ${provider.name}…`);
     }
-    const { response, text } = result;
-    let data;
-    try { data = JSON.parse(text); } catch { throw new Error("Provider returned invalid JSON."); }
-    if (!response.ok) {
-      const rawMessage = Core.str(data.error && data.error.message, 1000, `Provider returned HTTP ${response.status}.`);
-      throw new Error(Core.redactCodeSecrets(provider.apiKey ? rawMessage.split(provider.apiKey).join("[redacted-secret]") : rawMessage));
-    }
-    let content = provider.type === "ollama"
-      ? data.message && data.message.content
-      : data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-    if (Array.isArray(content)) {
-      content = content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
-    }
-    if (typeof content !== "string" || !content.trim()) throw new Error("Provider returned an empty response.");
-    return Core.str(content, Core.LIMITS.text);
+    throw new Error("Tool-calling limit reached (6 rounds). Ask a narrower question.");
   }
-  async function runProvider(agent, conversation, prompt, signal, onStatus) {
-    return runProviderMessages(agent, conversation.messages.slice(-30).map((m) => ({ role: m.role === "tool" ? "assistant" : m.role, content: m.content })), signal, onStatus);
+  async function runProvider(agent, conversation, prompt, signal, onStatus, options = {}) {
+    return runProviderMessages(agent, conversation.messages.slice(-30).map((m) => ({ role: m.role === "tool" ? "assistant" : m.role, content: m.content })), signal, onStatus, "", options);
   }
   function renderChat(main) {
+    if (seenMessageIds.size > 4000) seenMessageIds = new Set([...seenMessageIds].slice(-1000));
     const layout = el("div", "chat-layout");
     const side = el("section", "card");
     side.append(el("h2", "", "Conversations"));
@@ -520,11 +876,24 @@
     messages.setAttribute("aria-live", "polite");
     if (!conversation || !conversation.messages.length) {
       const empty = el("div", "empty");
-      empty.append(el("h3", "", "Start a conversation"), el("p", "", "Ask a question, calculate something, use memory and knowledge, or connect a provider and MCP tools in Settings."));
+      empty.append(el("h3", "", "Start a conversation"),
+        el("p", "", provider.type === "demo"
+          ? "You are using the offline Demo, so you can try everything now without an API key. Connect a provider in Settings when you want real model answers."
+          : "Ask a question, calculate something, or use memory and knowledge. Tools run only after your approval."));
+      const starters = el("div", "row starter-row");
+      for (const starter of ["What is 240 * 0.15?", "Plan my day in 5 steps", "Explain streaming in simple words"]) {
+        starters.append(button(starter, "secondary-button compact", () => {
+          const box = $(".composer textarea");
+          if (box) { box.value = starter; box.focus(); }
+        }));
+      }
+      if (provider.type === "demo") starters.append(button("Connect a provider", "primary-button compact", () => navigate("settings")));
+      empty.append(starters);
       messages.append(empty);
     } else {
       for (const message of conversation.messages.slice(-200)) {
         const node = el("article", `message ${message.role === "user" ? "user" : "assistant"}`);
+        if (!seenMessageIds.has(message.id)) { seenMessageIds.add(message.id); node.classList.add("message-enter"); }
         node.append(el("span", "meta", message.role === "user" ? "You" : agent.name), document.createTextNode(message.content));
         messages.append(node);
       }
@@ -533,7 +902,9 @@
       const typing = el("div", "message assistant");
       const indicator = el("span", "typing"); indicator.dataset.runStatus = "true";
       indicator.append(el("i"), el("i"), el("i"), el("span", "", activeRun.status || "Working…"));
-      typing.append(indicator);
+      const partial = el("div", "partial-response", activeRun.partial || "");
+      partial.dataset.runPartial = "true";
+      typing.append(indicator, partial);
       messages.append(typing);
     }
     panel.append(messages);
@@ -542,6 +913,13 @@
     const promptBox = textarea(draft, "Message your agent…");
     promptBox.setAttribute("aria-label", "Message");
     promptBox.addEventListener("input", () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(() => {
+        try { localStorage.setItem(DRAFT_KEY, promptBox.value.slice(0, 20000)); } catch { /* Draft persistence is best effort. */ }
+      }, 250);
+    });
+    promptBox.addEventListener("blur", () => {
+      clearTimeout(draftTimer);
       try { localStorage.setItem(DRAFT_KEY, promptBox.value.slice(0, 20000)); } catch { /* Draft persistence is best effort. */ }
     });
     promptBox.addEventListener("keydown", (event) => {
@@ -594,12 +972,16 @@
     conversation.messages = conversation.messages.slice(-Core.LIMITS.messagesPerConversation);
     conversation.updatedAt = Date.now();
     promptBox.value = "";
+    clearTimeout(draftTimer);
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* Ignore unavailable storage. */ }
     save(true);
     const controller = new AbortController();
     const epoch = workspaceEpoch;
-    activeRun = { controller, status: "Working…", kind: "chat" };
+    let streamFrame = 0;
+    activeRun = { controller, status: "Working…", kind: "chat", partial: "" };
     render();
+    let partial = "";
+    const toolEvents = [];
     try {
       const reply = await runProvider(agent, conversation, prompt, controller.signal, (status) => {
         if (activeRun) {
@@ -607,9 +989,28 @@
           const node = $("[data-run-status] span:last-child");
           if (node) node.textContent = status;
         }
+      }, {
+        withTools: agent.useTools,
+        onDelta: (value) => {
+          if (value) partial = value;
+          if (activeRun) activeRun.partial = partial;
+          if (streamFrame) return;
+          streamFrame = requestAnimationFrame(() => {
+            streamFrame = 0;
+            const node = $("[data-run-partial]");
+            if (!node) return;
+            node.textContent = partial;
+            const scroller = node.closest(".messages");
+            if (scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 240) {
+              scroller.scrollTop = scroller.scrollHeight;
+            }
+          });
+        },
+        onToolEvent: (label) => toolEvents.push(label)
       });
       if (epoch !== workspaceEpoch) return;
-      conversation.messages.push({ id: Core.id("message"), role: "assistant", content: reply, createdAt: Date.now(), status: "complete" });
+      const footer = toolEvents.length ? `\n\nTools: ${toolEvents.join(", ")}.` : "";
+      conversation.messages.push({ id: Core.id("message"), role: "assistant", content: reply + footer, createdAt: Date.now(), status: "complete" });
       state.usage.requests++;
       state.usage.estimatedTokens += Core.estimateTokens(prompt + reply);
       logActivity("chat", `${agent.name} answered a message.`);
@@ -617,13 +1018,15 @@
     } catch (error) {
       if (epoch !== workspaceEpoch) return;
       const cancelled = controller.signal.aborted;
+      const kept = partial.trim()
+        ? `${partial.trim()}\n\n[${cancelled ? "Cancelled" : "Interrupted"} — partial response kept.]`
+        : cancelled ? "Request cancelled." : `Request failed: ${error.message || "Unknown error."}`;
       conversation.messages.push({
-        id: Core.id("message"), role: "assistant",
-        content: cancelled ? "Request cancelled." : `Request failed: ${error.message || "Unknown error."}`,
+        id: Core.id("message"), role: "assistant", content: kept,
         createdAt: Date.now(), status: cancelled ? "cancelled" : "error"
       });
       logActivity(cancelled ? "cancel" : "error", cancelled ? "Chat request cancelled." : `Chat request failed: ${error.message}`);
-      toast(cancelled ? "Request cancelled." : error.message, cancelled ? "info" : "error");
+      toast(cancelled ? "Request cancelled. Partial response kept." : error.message, cancelled ? "info" : "error");
     } finally {
       if (epoch === workspaceEpoch) {
         activeRun = null;
@@ -1043,7 +1446,7 @@
       progress.setAttribute("role", "progressbar"); progress.setAttribute("aria-valuemin", "0");
       progress.setAttribute("aria-valuemax", "100"); progress.setAttribute("aria-valuenow", String(job.progress));
       progress.dataset.jobProgress = job.id;
-      const bar = el("span"); bar.style.width = `${job.progress}%`; progress.append(bar);
+      const bar = el("span"); bar.style.transform = `scaleX(${Math.min(100, Math.max(0, job.progress)) / 100})`; progress.append(bar);
       row.append(progress);
       if (job.error) row.append(el("p", "muted", job.error));
       const jobActions = el("div", "row");
@@ -1080,12 +1483,12 @@
     card.append(el("h3", "", asset.title), el("p", "muted small", `${asset.kind} · ${asset.provider || "Local"} · ${asset.model || ""}${asset.demo ? " · Demo test media" : ""}`), el("p", "", asset.prompt));
     if (asset.kind === "image" && asset.url) {
       const image = el("img");
-      image.src = asset.url; image.alt = asset.prompt || asset.title; image.loading = "lazy";
+      image.src = asset.url; image.alt = asset.prompt || asset.title; image.loading = "lazy"; image.decoding = "async";
       image.style.maxWidth = "100%"; image.style.borderRadius = "14px";
       card.append(image);
     } else if (asset.kind === "video" && asset.url) {
       if (asset.mimeType === "image/svg+xml") {
-        const image = el("img"); image.src = asset.url; image.alt = asset.prompt; image.loading = "lazy"; image.style.maxWidth = "100%";
+        const image = el("img"); image.src = asset.url; image.alt = asset.prompt; image.loading = "lazy"; image.decoding = "async"; image.style.maxWidth = "100%";
         card.append(image, el("p", "muted", "Animated SVG demo placeholder. Connect a video provider for MP4/WebM generation."));
       } else {
         const video = el("video"); video.src = asset.url; video.controls = true; video.preload = "metadata"; video.style.maxWidth = "100%";
@@ -1103,7 +1506,10 @@
       catch { toast("Clipboard is unavailable.", "error"); }
     }));
     actions.append(button("Delete", "danger-button compact", () => confirmAction("Delete media", `Delete ${asset.title}?`, "Delete", () => {
-      state.mediaAssets = state.mediaAssets.filter((item) => item.id !== asset.id); save(true); render(); toast("Media deleted.", "success");
+      state.mediaAssets = state.mediaAssets.filter((item) => item.id !== asset.id);
+      persistedMedia.delete(asset.id);
+      mediaStore("readwrite", (store) => store.delete(asset.id)).catch(() => {});
+      save(true); render(); toast("Media deleted.", "success");
     })));
     card.append(actions);
     return card;
@@ -1137,11 +1543,12 @@
         job.progress = Math.min(95, Math.max(job.progress, progress));
         job.updatedAt = Date.now();
         const bar = document.querySelector(`[data-job-progress="${job.id}"]`);
-        if (bar) { bar.setAttribute("aria-valuenow", String(job.progress)); const fill = bar.firstChild; if (fill) fill.style.width = `${job.progress}%`; }
+        if (bar) { bar.setAttribute("aria-valuenow", String(job.progress)); const fill = bar.firstChild; if (fill) fill.style.transform = `scaleX(${Math.min(100, Math.max(0, job.progress)) / 100})`; }
       });
       if (epoch !== workspaceEpoch) return;
       state.mediaAssets.unshift(asset);
       state.mediaAssets = state.mediaAssets.slice(0, Core.LIMITS.mediaAssets);
+      await persistMediaAsset(asset);
       job.assetId = asset.id; job.status = "complete"; job.progress = 100;
       state.usage.requests++;
       logActivity("create", `${job.kind} generation completed.`);
@@ -1758,10 +2165,10 @@
   }
   function syntaxPreview(file) {
     const pre = el("pre", "code-syntax"); pre.setAttribute("aria-label", `Syntax preview for ${file.path}`);
-    const source = file.draft.slice(0, 200000);
+    const source = file.draft.slice(0, 40000);
     const pattern = /(\/\/.*$|#.*$|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(const|let|var|function|return|if|else|for|while|class|import|from|export|async|await|new|def|public|private|static|void|int|fn|func|package|using|try|catch|throw)\b|\b(\d+(?:\.\d+)?)\b/gm;
     let last = 0; let match; let count = 0;
-    while ((match = pattern.exec(source)) && count++ < 5000) {
+    while ((match = pattern.exec(source)) && count++ < 1500) {
       if (match.index > last) pre.append(document.createTextNode(source.slice(last, match.index)));
       const kind = match[1] ? "comment" : match[2] ? "string" : match[3] ? "keyword" : "number";
       pre.append(el("span", `syntax-${kind}`, match[0])); last = match.index + match[0].length;
@@ -1817,10 +2224,12 @@
     if (!file) { container.append(el("div", "empty", "Create or import a file to start coding.")); return; }
     const toolbar = el("div", "code-toolbar");
     const status = el("span", "muted small", "");
+    const countLines = (text) => { let lines = 1; for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines++; return lines; };
     const updateStatus = (editor) => {
-      const before = editor.value.slice(0, editor.selectionStart); const line = before.split("\n").length;
-      const column = before.length - before.lastIndexOf("\n");
-      status.textContent = `${file.path} · ${file.language} · Ln ${line}, Col ${column} · ${editor.value.split("\n").length} lines · ${editor.value.length} chars${file.draft !== file.content ? " · unsaved draft autosaved" : " · saved"}`;
+      const caret = editor.selectionStart;
+      let line = 1, lineStart = 0;
+      for (let i = editor.value.indexOf("\n"); i !== -1 && i < caret; i = editor.value.indexOf("\n", i + 1)) { line++; lineStart = i + 1; }
+      status.textContent = `${file.path} · ${file.language} · Ln ${line}, Col ${caret - lineStart + 1} · ${countLines(editor.value)} lines · ${editor.value.length} chars${file.draft !== file.content ? " · unsaved draft autosaved" : " · saved"}`;
     };
     toolbar.append(
       button("Save", "primary-button compact", () => { file.content = file.draft; file.updatedAt = Date.now(); save(true); render(); toast("File saved locally.", "success"); }),
@@ -1850,9 +2259,15 @@
     editor.setAttribute("aria-label", `Code editor for ${file.path}`); editor.dataset.codeEditor = "true";
     editor.classList.add(`code-font-${state.settings.codeFontSize}`); lines.classList.add(`code-font-${state.settings.codeFontSize}`);
     editor.wrap = state.settings.codeWrap ? "soft" : "off";
-    const drawLines = () => { lines.textContent = Array.from({ length: Math.min(20000, editor.value.split("\n").length) }, (_v, i) => i + 1).join("\n"); };
+    let drawnLineCount = 0;
+    const drawLines = () => {
+      const count = Math.min(20000, countLines(editor.value));
+      if (count === drawnLineCount) return; /* Typing within a line must not repaint the gutter. */
+      drawnLineCount = count;
+      lines.textContent = Array.from({ length: count }, (_v, i) => i + 1).join("\n");
+    };
     drawLines(); updateStatus(editor);
-    editor.addEventListener("scroll", () => { lines.scrollTop = editor.scrollTop; });
+    editor.addEventListener("scroll", () => { if (lines.scrollTop !== editor.scrollTop) lines.scrollTop = editor.scrollTop; }, { passive: true });
     editor.addEventListener("click", () => updateStatus(editor));
     editor.addEventListener("keyup", () => updateStatus(editor));
     editor.addEventListener("input", () => {
@@ -1862,7 +2277,11 @@
       }
       file.draft = editor.value; file.updatedAt = Date.now(); project.updatedAt = Date.now();
       drawLines(); updateStatus(editor);
-      clearTimeout(codeTimer); codeTimer = setTimeout(() => { save(true); const preview = $("[data-code-preview]"); if (preview) preview.replaceChildren(syntaxPreview(file)); }, 350);
+      clearTimeout(codeTimer); codeTimer = setTimeout(() => {
+        save(true);
+        const refresh = () => { const preview = $("[data-code-preview]"); if (preview) preview.replaceChildren(syntaxPreview(file)); };
+        if (window.requestIdleCallback) requestIdleCallback(refresh, { timeout: 1500 }); else refresh();
+      }, 700);
     });
     editor.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.preventDefault(); editor.blur(); return; }
@@ -1973,8 +2392,9 @@
     const output = el("pre", "code code-ai-output", codeUi.aiOutput || "AI output will appear here. Proposed file changes require diff review before applying.");
     output.setAttribute("aria-live", "polite");
     const row = el("div", "row");
-    const runButton = button(codeRun ? "Running…" : "Run AI", "primary-button", () => runCodeAi(project, file, output));
+    const runButton = button(codeRun ? "Running…" : "Run AI", codeRun ? "primary-button is-loading" : "primary-button", () => runCodeAi(project, file, output));
     runButton.disabled = Boolean(codeRun);
+    if (codeRun) runButton.setAttribute("aria-busy", "true");
     row.append(runButton, button("Cancel", "danger-button", () => { if (codeRun) codeRun.controller.abort(); }));
     container.append(field("Action", action), field("Context", contextMode), field("Task", prompt), row, output);
     if (codeUi.proposal && codeUi.proposal.projectId !== project.id) codeUi.proposal = null;
@@ -2481,6 +2901,112 @@
     const timer = setTimeout(() => { downloadTimers.delete(timer); objectUrls.delete(url); URL.revokeObjectURL(url); }, 1000);
     downloadTimers.add(timer);
   }
+  function planLabel() {
+    return { free: "Free plan active", "pending-verification": "Pro key pending verification", pro: "Pro plan active", expired: "Pro license expired" }[Core.planStatus(state)];
+  }
+  function renderSupport(main) {
+    const config = Core.SUPPORT_CONFIG;
+    const entitlements = Core.entitlementsFor(state);
+    const license = state.support.license;
+    main.append(pageHead("Pro / Support", "Free stays complete. Pro, sponsor, and crypto options are prepared honestly — nothing is sold or charged in this build yet.", [
+      button("Open Settings", "secondary-button", () => navigate("settings"))
+    ]));
+    const hero = el("section", "card support-hero");
+    const heroTop = el("div", "row between");
+    heroTop.append(el("h3", "", "Your plan"), el("span", "pill", planLabel()));
+    hero.append(heroTop,
+      el("p", "", "Every AgentForge feature available today is included free: agents, chat, memory, knowledge, prompts, Code Studio, Create, built-in tools, MCP, and backup. Pro will only add planned extras later; it will not take current features away."),
+      el("p", "muted", "There is no checkout, payment form, or wallet address in this build. AgentForge never asks for card details or crypto inside the app."));
+    if (license.maskedKey) hero.append(el("p", "", `Saved key: ${license.maskedKey} · Status: ${planLabel()}. Only the masked key is stored on this device; the full key is never saved or exported.`));
+    main.append(hero);
+
+    const grid = el("div", "grid two");
+    for (const [tier, title, note] of [
+      ["free", "Included free", "Available now, with no account and no license key."],
+      ["pro", "Planned Pro", "Prepared as entitlements only. These extras are not available or sold yet, and a key cannot unlock them until license verification is configured by A.R.J."]
+    ]) {
+      const card = el("section", "card");
+      card.append(el("h3", "", title), el("p", "muted", note));
+      const list = el("div", "feature-list");
+      for (const feature of Core.FEATURE_CATALOG.filter((item) => item.tier === tier)) {
+        const row = el("div", "feature-row");
+        const text = el("div");
+        text.append(el("strong", "", feature.label), el("p", "muted small", feature.description));
+        row.append(text, el("span", entitlements[feature.id] ? "pill" : "pill red",
+          entitlements[feature.id] ? "Included" : "Planned"));
+        list.append(row);
+      }
+      card.append(list);
+      grid.append(card);
+    }
+    main.append(grid);
+
+    const licenseCard = el("section", "card");
+    licenseCard.append(el("h3", "", "License key"),
+      el("p", "muted", "Already received a key from A.R.J? Check it here. This validates the key format and checksum on this device only. It is not proof of purchase, and Pro unlocks only after real license verification is configured."));
+    const keyInput = input("", "text", "AF-PRO-XXXX-XXXX-XXXX-XXXX");
+    keyInput.autocomplete = "off"; keyInput.spellcheck = false; keyInput.maxLength = 64;
+    keyInput.setAttribute("aria-describedby", "license-status");
+    const status = el("p", "support-status", license.maskedKey
+      ? `Current status: ${planLabel()} (${license.maskedKey}). Enter a different key to replace it, or remove the saved key below.`
+      : "No license key is saved on this device. The Free plan is fully usable without one.");
+    status.id = "license-status"; status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
+    const submitKey = () => {
+      const { result, license: next } = Core.licenseStateFromKey(keyInput.value);
+      if (!result.ok) {
+        keyInput.setAttribute("aria-invalid", "true");
+        status.className = "support-status error"; status.textContent = result.message;
+        keyInput.focus(); return;
+      }
+      state.support = { license: next };
+      logActivity("support", "License key format checked; verification is pending.");
+      save(true); render();
+      toast("Key format is valid. Verification is pending; Free features are unaffected.", "success");
+    };
+    keyInput.addEventListener("input", () => keyInput.removeAttribute("aria-invalid"));
+    keyInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); submitKey(); } });
+    const licenseActions = el("div", "row");
+    licenseActions.append(button("Check and save key", "primary-button", submitKey));
+    if (license.maskedKey) {
+      licenseActions.append(button("Remove saved key", "danger-button", () => confirmAction(
+        "Remove saved key", "Remove the saved masked license key from this device? Free features stay available.", "Remove", () => {
+          state.support = Core.defaultSupport();
+          logActivity("support", "Saved license key removed.");
+          save(true); render(); toast("Saved key removed. Free plan remains active.", "success");
+        })));
+    }
+    licenseCard.append(field("License key", keyInput, "Format: AF-PRO-XXXX-XXXX-XXXX-XXXX. The full key is not stored or exported."), status, licenseActions);
+    main.append(licenseCard);
+
+    const sponsor = el("section", "card");
+    sponsor.append(el("h3", "", "Sponsor and crypto support"),
+      el("p", "muted", "Sponsor and crypto payment options are placeholders in this build. A.R.J has not published a sponsor link, checkout, or wallet address here yet, so these buttons stay disabled instead of sending you to an invented destination."));
+    const sponsorButton = button("Sponsor link not configured yet", "secondary-button", () => {});
+    sponsorButton.disabled = true;
+    const cryptoButton = button("Crypto checkout not configured yet", "secondary-button", () => {});
+    cryptoButton.disabled = true;
+    const sponsorActions = el("div", "row");
+    sponsorActions.append(sponsorButton, cryptoButton);
+    sponsor.append(sponsorActions,
+      el("p", "", "Safety: never send crypto to an address that claims to represent AgentForge unless A.R.J publishes it in an official release. This build publishes no wallet address."));
+    main.append(sponsor);
+
+    const help = el("section", "card");
+    help.append(el("h3", "", "Get help"),
+      el("p", "muted", "Start with the complete in-app guide. For the project and releases, use the official GitHub account below."));
+    const github = el("a", "secondary-button support-link", "A.R.J on GitHub — github.com/ARJ-CODEX");
+    github.href = config.githubUrl; github.target = "_blank"; github.rel = "noopener noreferrer";
+    const helpActions = el("div", "row");
+    helpActions.append(
+      button("Read the in-app guide", "primary-button", () => {
+        const guideButton = $(".arj-guide-button");
+        if (guideButton) guideButton.click(); else toast("Guide is unavailable in this build.", "error");
+      }),
+      github);
+    help.append(helpActions, el("p", "credit", "A.R.J"));
+    main.append(help);
+  }
+
   function renderSettings(main) {
     main.append(pageHead("Settings", "Providers, privacy, backup, and data controls.", [
       button("Add provider", "primary-button", () => { if (!atLimit(state.providers, Core.LIMITS.providers, "Provider")) editProvider(null); })
@@ -2494,7 +3020,13 @@
       card.append(el("h3", "", provider.name), el("p", "muted", `${provider.type} · ${provider.model}`), el("p", "", provider.baseUrl || "No network connection required."));
       const actions = el("div", "row");
       actions.append(button("Edit", "secondary-button compact", () => editProvider(provider)));
-      if (provider.type !== "demo") actions.append(button("Test connection", "secondary-button compact", () => testProvider(provider)));
+      if (provider.type !== "demo") {
+        const testing = Boolean(activeRun && activeRun.kind === "provider-test");
+        const testButton = button(testing ? "Testing…" : "Test connection", testing ? "secondary-button compact is-loading" : "secondary-button compact", () => testProvider(provider));
+        testButton.disabled = testing;
+        if (testing) testButton.setAttribute("aria-busy", "true");
+        actions.append(testButton);
+      }
       if (state.providers.length > 1) actions.append(button("Delete", "danger-button compact", () => confirmAction("Delete provider", `Delete ${provider.name}? Agents will move to another provider.`, "Delete", () => {
         state.providers = state.providers.filter((item) => item.id !== provider.id);
         for (const agent of state.agents) if (agent.providerId === provider.id) agent.providerId = state.providers[0].id;
@@ -2512,13 +3044,19 @@
       state.settings.theme = theme.value === "light" ? "light" : "dark";
       save(true); render(); toast("Theme saved.", "success");
     });
-    preferences.append(field("Theme", theme),
-      el("p", "muted", "MCP tool calls always require explicit approval. This safety rule cannot be disabled."));
+    const motion = select([["system", "System — follow device setting"], ["full", "Full — animate menus and panels"], ["reduced", "Reduced — minimize animation"]], state.settings.motion || "system");
+    motion.setAttribute("aria-label", "Motion and animation");
+    motion.addEventListener("change", () => {
+      state.settings.motion = ["full", "reduced"].includes(motion.value) ? motion.value : "system";
+      save(true); render(); toast("Motion preference saved.", "success");
+    });
+    preferences.append(field("Theme", theme), field("Motion and animation", motion),
+      el("p", "muted", "Motion is smooth and lightweight and respects reduced-motion choices. MCP tool calls always require explicit approval; this cannot be disabled."));
     const storageLine = el("p", "muted", "Local workspace size: calculating…");
     preferences.append(storageLine);
     try {
       const bytes = new Blob([JSON.stringify(state)]).size;
-      storageLine.textContent = `Local workspace size: ${(bytes / 1024).toFixed(1)} KB in browser storage. Export a backup before large imports or device changes.`;
+      storageLine.textContent = `Local workspace size: ${(bytes / 1024).toFixed(1)} KB in browser storage. Generated media bytes are stored separately in IndexedDB. Export a backup before large imports or device changes.`;
       if (navigator.storage && navigator.storage.estimate) {
         navigator.storage.estimate().then((estimate) => {
           if (estimate && estimate.quota) {
@@ -2532,21 +3070,27 @@
     data.append(el("h3", "", "Backup and data"));
     const actions = el("div", "row");
     actions.append(
-      button("Export backup", "primary-button", () => {
+      button("Export backup", "primary-button", async () => {
+        await hydrateMedia();
         download("agentforge-backup.json", JSON.stringify(Core.exportState(state), null, 2));
         logActivity("data", "Backup exported without secrets.");
         save(true); toast("Backup exported. Secrets were excluded.", "success");
       }),
       button("Import backup", "secondary-button", importBackup),
-      button("Delete all local data", "danger-button", () => confirmAction("Delete all local data", "Delete agents, conversations, memory, knowledge, tasks, workflows, providers, MCP servers, media, prompts, code projects, and activity from this device? This cannot be undone.", "Delete all", () => {
+      button("Delete all local data", "danger-button", () => confirmAction("Delete all local data", "Delete agents, conversations, memory, knowledge, tasks, workflows, providers, MCP servers, media, prompts, code projects, saved license status, and activity from this device? This cannot be undone.", "Delete all", () => {
         resetWorkspace(Core.defaultState(), "All local data deleted.");
         toast("All local data deleted.", "success");
       }))
     );
-    data.append(actions, el("p", "muted", "Imports are validated and capped. Imported API keys and MCP authorization headers are removed."));
+    data.append(actions, el("p", "muted", "Imports are validated and capped. Imported API keys, MCP authorization headers, and license status are removed; exports exclude them too."));
     main.append(data);
+    const pro = el("section", "card");
+    pro.append(el("h3", "", "Pro / Support"),
+      el("p", "", `Current plan: ${planLabel()}. Free includes every feature available today. License key, sponsor, and crypto options are prepared on the Pro / Support page; no checkout or wallet is configured in this build.`),
+      button("Open Pro / Support", "primary-button", () => navigate("support")));
+    main.append(pro);
     const about = el("section", "card");
-    about.append(el("h3", "", "About AgentForge"), el("p", "", "AgentForge is a FORGE application by A.R.J. Android, Windows, web, and PWA builds share the same local workspace. Remote MCP uses Streamable HTTP; desktop stdio MCP servers require a bridge."), el("p", "credit", "A.R.J"));
+    about.append(el("h3", "", "About AgentForge"), el("p", "", "AgentForge is a FORGE application by A.R.J. Android, Windows, web, and PWA builds share the same local workspace. Remote MCP uses Streamable HTTP; desktop stdio MCP servers require a bridge."), el("p", "", "Owner: A.R.J · https://github.com/ARJ-CODEX"), el("p", "credit", "A.R.J"));
     main.append(about);
   }
   function editProvider(existing) {
@@ -2635,7 +3179,8 @@
     codeUi.proposal = null; codeUi.undoStack = []; codeUi.redoStack = []; codeUi.aiOutput = "";
     pendingCreatePrompt = "";
     searchTerms = {}; listLimits = {};
-    while (modalStack.length) closeModal(true);
+    seenMessageIds = new Set();
+    while (modalStack.length) closeModal(true, true);
     state = nextState;
     try {
       localStorage.removeItem(DRAFT_KEY);
@@ -2648,6 +3193,7 @@
     } catch { /* Ignore unavailable storage. */ }
     logActivity("data", message);
     save(true);
+    syncMediaStore();
     navigate("chat", false, true);
   }
   function cleanup() {
@@ -2664,9 +3210,11 @@
     objectUrls.clear();
     if (activeRun && activeRun.client) activeRun.client.close();
     clearTimeout(saveTimer);
+    clearTimeout(drawerTimer);
+    clearTimeout(draftTimer);
     for (const timer of toastTimers) clearTimeout(timer);
     toastTimers.clear();
-    while (modalStack.length) closeModal(true);
+    while (modalStack.length) closeModal(true, true);
     closeDrawer();
     save(true);
   }
@@ -2704,7 +3252,7 @@
         const existingIndex = viewHistory.lastIndexOf(view);
         if (existingIndex >= 0) viewHistory = viewHistory.slice(0, existingIndex + 1);
         else viewHistory.push(view);
-        render();
+        render("back");
       }
     });
     document.addEventListener("keydown", (event) => {
@@ -2728,7 +3276,7 @@
       }
     });
     window.addEventListener("beforeunload", () => save(true));
-    window.addEventListener("resize", syncDrawerAccessibility);
+    window.matchMedia("(max-width: 900px)").addEventListener("change", syncDrawerAccessibility);
     if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
       window.addEventListener("load", () => {
         navigator.serviceWorker.register("sw.js").then((registration) => {
@@ -2755,7 +3303,8 @@
       }, { once: true });
     }
     syncDrawerAccessibility();
-    render();
+    render("forward");
+    hydrateMedia();
     if (corruptStateQuarantined) {
       toast("Stored workspace data was unreadable. A quarantined copy was kept in local storage and a clean workspace was started. Export a backup after checking your data.", "error");
     }

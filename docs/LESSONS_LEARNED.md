@@ -29,7 +29,7 @@ Every app must be optimized. AgentForge uses:
 - Bounded conversations, messages, memories, documents, tasks, workflows, MCP servers, media jobs, media assets, and activity.
 - Lazy-loaded gallery images and metadata-only audio/video preload.
 - Transform and opacity animations with reduced-motion support.
-- A tested core bundle budget below 180 KB for HTML, CSS, core logic, and UI logic.
+- A tested core bundle budget (336 KB raw, about 87 KB gzipped) for HTML, CSS, core logic, UI logic, and the guide.
 
 ## Bugs found during development
 
@@ -71,3 +71,31 @@ Tests cover hostile stored/imported data, secret exclusion, URL policy, calculat
 - Corrupt local data must be quarantined before starting clean; silently falling back to defaults turns recoverable corruption into data loss.
 - ZIP import must verify CRC and bounds and cap inflation while streaming; declared sizes can lie.
 - Test the packaged layout, not only the repository layout: missing `guide.js` in the desktop file list and copying the whole repo into Android were invisible in web testing.
+
+## Streaming, tools, and storage re-check lessons
+
+- A chat that only sends `stream: false` and never sends tool definitions is not an agent, however complete the surrounding UI looks. Verify the wire format: tool definitions out, fragmented `tool_calls` in, approval, execution, `tool` role result back, next round.
+- Cancellation must preserve partial streamed content. Discarding it turns a deliberate stop into data loss; mark it as partial instead.
+- A total request timeout kills long streamed answers. Use an idle timeout that resets per chunk, plus byte and content caps enforced while reading.
+- Providers differ: some reject `tools`, some reject `stream`. Retry in that order on 400/404/422 only when no partial content was shown, and surface the fallback.
+- localStorage is for metadata, not media. A single multi-megabyte data URL can exhaust the quota and then every unrelated save fails. Store bytes in IndexedDB, keep a stored flag in state, migrate existing data URLs, and keep delete/import/delete-all in sync.
+- Platform defaults can silently break a headline feature: Android cleartext/mixed-content off made LAN HTTP providers unreachable. If the app layer already restricts HTTP to private hosts, the platform flags must match that policy and the tradeoff must be documented.
+- Redaction patterns must cover how secrets actually appear: environment assignments with prefixes, camelCase JSON keys, and non-Bearer authorization schemes, not only `api_key = "..."`.
+- Command-risk matching needs normalization first; quote obfuscation (`r''m`) defeats naive word patterns.
+
+## Pro / Support honesty
+
+- A client-side license-key checksum only catches typing errors; it is never proof of purchase. Until a real verification service exists, a format-valid key must stay "pending verification" and unlock nothing.
+- Sponsor/crypto placeholders must be visibly disabled with empty config values. Inventing a wallet address, checkout link, or price would mislead users and create a fraud target.
+- Free must remain the complete current product when Pro is introduced. Gate only future extras through entitlements; never move existing features behind a paywall silently.
+- License status is device-bound secret-adjacent state: store only a masked key, exclude it from exports, strip it on import, and clear it on delete-all.
+
+## Animation and performance lessons
+
+- An entrance animation on a persistent container runs once. Attach view motion to a fresh wrapper per navigation, and keep in-place re-renders still so typing, saving, and streaming never flash lists.
+- Animate entrances and exits together; a panel that slides in and vanishes on close feels broken. Return focus immediately and remove the node after the exit; reduced motion removes it instantly.
+- Never animate width/top/filter/box-shadow. Progress is scaleX, panels are translate/scale, feedback is opacity. Test-enforce the allowed keyframe properties.
+- Streaming must coalesce DOM writes to one animation frame; reading scrollHeight per token forces layout per chunk. Autoscroll only when the user is near the bottom.
+- Per-keystroke handlers must not split or rebuild whole documents. Cache line counts, repaint gutters only on change, debounce persistence, and refresh previews in idle time.
+- Screenshot every overlay state. The mobile drawer backdrop sat above the sidebar and blocked menu taps; only the screenshot and a hit test exposed it.
+- Headless software-rendering timings are pessimistic and noisy; compare long-task counts, DOM node counts, and structure, not single absolute numbers.

@@ -120,3 +120,11 @@ Decisions from this pass:
 - Import is a trust boundary with shape validation: a JSON file that is not an AgentForge backup is rejected before any data replacement.
 - Response size limits must apply while streaming the body, inside the same timeout and cancellation scope as the request.
 - Packaging must stage an explicit asset list. Copying a repository root into a mobile or desktop bundle leaks documentation/tests and bloats the artifact.
+
+## Streaming, tool calling, and media storage decisions (re-check)
+
+- OpenAI-compatible chat completions stream server-sent events; tool calls arrive as fragmented `delta.tool_calls` entries keyed by index, with argument JSON split across chunks. AgentForge merges fragments incrementally, bounds names/arguments, and only executes after explicit approval.
+- Ollama `/api/chat` streams NDJSON lines and supports `tools` with `message.tool_calls` whose arguments are objects rather than JSON strings. Both shapes normalize into one internal tool-call form.
+- Tool results return as `tool` role messages with the provider-issued call ID; a user decline returns a refusal result so the model can continue instead of failing the turn.
+- IndexedDB is the correct store for generated media bytes in a local-first PWA/Capacitor/Electron shell: far larger quota than localStorage, asynchronous, and available on all three platforms. Metadata stays in the bounded workspace state.
+- Capacitor Android requires `server.cleartext` and `android.allowMixedContent` for HTTP requests from the HTTPS app origin. Enabling them is safe only because AgentForge's URL policy restricts plain HTTP to localhost/private-network hosts; public endpoints must use HTTPS.

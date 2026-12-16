@@ -62,5 +62,6 @@
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false
     }
-  }
+  },
+  "homepage": "https://github.com/ARJ-CODEX"
 }
