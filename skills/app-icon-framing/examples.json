@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply App Icon Framing to {{task}} with evidence and limitations."
+    },
+    "expected": "A distinct framed icon in every required format, with a contact sheet proving it is never cropped."
+  }
+]

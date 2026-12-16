@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply Data Safety and Privacy to {{task}} with evidence and limitations."
+    },
+    "expected": "A data map, verified risks, fixes, user controls, and honest privacy wording."
+  }
+]

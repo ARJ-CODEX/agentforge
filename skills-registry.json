@@ -1,0 +1,353 @@
+{
+  "schemaVersion": 1,
+  "packId": "agentforge-first-party-skills",
+  "name": "AgentForge Skills",
+  "version": "1.0.0",
+  "owner": "A.R.J",
+  "homepage": "https://github.com/ARJ-CODEX",
+  "license": "Proprietary A.R.J License",
+  "skills": [
+    {
+      "id": "app-building",
+      "displayName": "App Building",
+      "version": "1.0.0",
+      "description": "Build complete, practical Android and Windows applications from research through release.",
+      "category": "Build",
+      "tags": [
+        "application",
+        "android",
+        "windows",
+        "product"
+      ],
+      "permissions": [
+        "filesystem.write",
+        "network.read",
+        "process.execute"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/app-building",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "bug-hunting-heavy-testing",
+      "displayName": "Bug Hunting and Heavy Testing",
+      "version": "1.0.0",
+      "description": "Find, reproduce, fix, and regression-test defects with hostile data, stress cases, browser checks, and lifecycle audits.",
+      "category": "Quality",
+      "tags": [
+        "testing",
+        "bugs",
+        "security",
+        "performance"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "process.execute",
+        "network.read"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/bug-hunting-heavy-testing",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "research",
+      "displayName": "Research",
+      "version": "1.0.0",
+      "description": "Research authoritative sources, compare options, separate evidence from assumptions, and produce cited decisions.",
+      "category": "Knowledge",
+      "tags": [
+        "research",
+        "sources",
+        "comparison"
+      ],
+      "permissions": [
+        "network.read"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/research",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "coding",
+      "displayName": "Coding",
+      "version": "1.0.0",
+      "description": "Design, implement, refactor, explain, and test code with small safe changes and diff review.",
+      "category": "Engineering",
+      "tags": [
+        "code",
+        "refactor",
+        "review"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "process.execute"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/coding",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "writing-content",
+      "displayName": "Writing and Content",
+      "version": "1.0.0",
+      "description": "Write clear, factual English content, guides, release notes, scripts, and structured documents.",
+      "category": "Content",
+      "tags": [
+        "writing",
+        "guide",
+        "documentation"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/writing-content",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "icon-design",
+      "displayName": "Icon and Visual Design",
+      "version": "1.0.0",
+      "description": "Create distinct, clean app icons and visual systems with framing, contrast, motion, and small-size tests.",
+      "category": "Design",
+      "tags": [
+        "icon",
+        "brand",
+        "accessibility"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/icon-design",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "github-release",
+      "displayName": "GitHub Release",
+      "version": "1.0.0",
+      "description": "Prepare repositories, documentation, changelogs, topics, releases, and safe publishing checklists.",
+      "category": "Release",
+      "tags": [
+        "repository",
+        "release",
+        "documentation"
+      ],
+      "permissions": [
+        "network.read",
+        "network.write",
+        "filesystem.read"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/github-release",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "data-safety-privacy",
+      "displayName": "Data Safety and Privacy",
+      "version": "1.0.0",
+      "description": "Audit data collection, storage, encryption, export, deletion, permissions, secrets, and privacy claims.",
+      "category": "Safety",
+      "tags": [
+        "privacy",
+        "security",
+        "data"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "network.read"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/data-safety-privacy",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "arjo-forge-app-development",
+      "displayName": "ARJO and FORGE App Development",
+      "version": "1.0.0",
+      "description": "Build and improve complete ARJO or FORGE applications under the approved A.R.J brand, quality, and release rules.",
+      "category": "Build",
+      "tags": [
+        "arjo",
+        "forge",
+        "brand",
+        "application",
+        "release"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "network.read",
+        "process.execute"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/arjo-forge-app-development",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "web-app-heavy-testing",
+      "displayName": "Web App Heavy Testing",
+      "version": "1.0.0",
+      "description": "Run heavy automated, browser, visual, accessibility, security, and performance tests for web applications.",
+      "category": "Quality",
+      "tags": [
+        "testing",
+        "browser",
+        "accessibility",
+        "security",
+        "performance"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "process.execute",
+        "network.read"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/web-app-heavy-testing",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "app-icon-framing",
+      "displayName": "App Icon Framing",
+      "version": "1.0.0",
+      "description": "Create beautiful distinct app icons and test complete phone launcher framing at multiple masks and sizes.",
+      "category": "Design",
+      "tags": [
+        "icon",
+        "launcher",
+        "framing",
+        "maskable",
+        "brand"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "media.read",
+        "media.write"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/app-icon-framing",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "capacitor-android-development",
+      "displayName": "Capacitor Android Development",
+      "version": "1.0.0",
+      "description": "Build, sync, secure, and test Capacitor Android applications with honest platform limits.",
+      "category": "Engineering",
+      "tags": [
+        "capacitor",
+        "android",
+        "mobile",
+        "lifecycle",
+        "release"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "process.execute",
+        "network.read"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/capacitor-android-development",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "desktop-app-development",
+      "displayName": "Desktop App Development",
+      "version": "1.0.0",
+      "description": "Build secure, smooth Windows and Linux desktop applications with clean process lifecycle.",
+      "category": "Engineering",
+      "tags": [
+        "desktop",
+        "windows",
+        "linux",
+        "electron",
+        "security"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "process.execute",
+        "network.read"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/desktop-app-development",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    },
+    {
+      "id": "mcp-client-development",
+      "displayName": "MCP Client Development",
+      "version": "1.0.0",
+      "description": "Build safe Model Context Protocol clients with approval, bounded payloads, and hostile-server tests.",
+      "category": "Engineering",
+      "tags": [
+        "mcp",
+        "tools",
+        "protocol",
+        "security",
+        "integration"
+      ],
+      "permissions": [
+        "filesystem.read",
+        "filesystem.write",
+        "network.read",
+        "process.execute"
+      ],
+      "owner": "A.R.J",
+      "license": "Proprietary A.R.J License",
+      "path": "skills/mcp-client-development",
+      "sourceType": "first-party",
+      "sourceName": "A.R.J",
+      "reviewStatus": "verified"
+    }
+  ],
+  "externalCatalog": {
+    "policy": "Curated entries require source, license, version, permission, and security review. No external text or code is bundled in the first-party pack.",
+    "entries": []
+  }
+}

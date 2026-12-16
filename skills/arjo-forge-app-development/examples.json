@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply ARJO and FORGE App Development to {{task}} with evidence and limitations."
+    },
+    "expected": "A complete, tested app change that follows the brand rules, with evidence and honest limitations."
+  }
+]

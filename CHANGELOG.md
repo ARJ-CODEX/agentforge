@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- Made the top FORGE wordmark vivid glossy shiny red with a reflective highlight gradient and soft red glow, while "Agent" stays glossy gold; the FORGE subtitle matches, light theme uses a deeper red for contrast, and small screens shrink the wordmark so it never overflows.
+
+- Added smooth draggable desktop layout resizing: narrower 440px default browser panel, glowing hover handles for sidebar and browser panel, mouse/touch drag with pointer capture and per-frame updates, animated snap points, min/max limits, double-click reset, collapse/expand rails, keyboard separator controls, and persisted widths. Mobile drawer and full-screen browser sheet are unchanged.
+
+- Expanded the Skills catalog from eight to fourteen exclusive first-party A.R.J skills, adding ARJO and FORGE App Development, Web App Heavy Testing, App Icon Framing, Capacitor Android Development, Desktop App Development, and MCP Client Development. The new skills are sanitized general A.R.J rules and methods only, with permission review, install/update/uninstall, and global/per-agent activation like every first-party skill.
+
+- Added visible System Ports for Windows/Linux desktop: listening-port discovery, exposure filters, side-browser open, localhost health checks, approved allowlisted dev servers with logs, localhost forwarding, authenticated LAN/public HTTP gateway with token/expiry/rate-limit/audit/revoke, SSH tunnels with remote-localhost binding, and a kill switch with complete process/socket/timer cleanup. Web/Android show honest desktop-required limits.
+
+- Added dedicated GitHub and Cloudflare Connections: secure token/OAuth setup inside AgentForge, expected GitHub account ARJ-CODEX with anonymous public-repository test, scoped read/write/deploy/destructive policy, approval for every write/deploy/delete, audit log, rate-limit/error handling, disconnect/revoke guidance, and agent tools for repositories/issues/PRs/Actions/releases plus zones/DNS/Pages/Workers/deployments/logs. Credentials use a separate session-by-default store and are excluded from backups/exports.
+
+- Added the integrated run engine: ordered allow/ask/deny permission rules with secret hard-deny and external-directory guard, Once/Always-this-session approvals, loop guard, bounded head/tail tool output with full redacted session records, conversation branching and staged revert, context compaction with preserved original branch and one overflow retry, depth-capped child agents with parent-deny intersection, layered global/project/agent/session configuration, slash-command prompt templates without shell injection, and Code Studio diagnostics summary. Cancel, reset, page hide, and quit clean up child/compaction/approval/provider/MCP work with no zombie timers, listeners, controllers, or clients.
+
+- Added safe browser & computer control for Windows/Linux desktop: opt-in session, Plan/Ask/Auto/Full permissions, sensitive-action approval, visible indicator, emergency stop, scoped files, redacted audit, rate limits, and honest OS limits.
+
+- Added visual annotation for browser pages and images: arrow, box, circle, pen, numbered markers, text notes, undo/redo/clear, annotated PNG export, and Attach to chat with structured normalized/pixel coordinates and element context. Desktop captures the isolated browser view; web/Android asks for a screenshot because cross-origin iframes cannot be captured safely.
+
+- Added a secure side browser panel with tabs, address/search, navigation controls, bookmarks/history, agent approval/audit, isolated desktop WebContentsViews, blocked downloads/permissions, sandboxed web/Android iframe fallback, and complete close/quit cleanup.
+
+- Redesigned navigation into a calm **Work / Library / System** accordion: chats and folders stay visible in Work, every other item opens its own dedicated section with a group breadcrumb, animated group/view transitions, mobile drawer Close control, and readable no-overflow labels.
+
+- Added chat text box colors: glossy red by default, plus gray, black, and white, selectable from quick swatches beside Send or **Settings → Text box color**, persisted locally with readable contrast and reduced-motion support.
+
+- Added a prominent Download section near the top of the README and guide with the current development version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
+
+### Protocols, token limits, folders, attachments, companion, and usage bars
+
+- Added exactly six API protocol options: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Generative AI, OpenAI Compatible, and Ollama, with protocol-specific streaming, tools, usage, cancellation, errors, discovery, and input/output token enforcement.
+- Added user-configurable input context token limit and maximum output tokens per provider/model with presets/custom shorthand, validation, truncation warnings, effective-output display, and input/output usage by protocol. No temperature/Top-P UI was added.
+- Added prominent New Chat, conversation folders/projects, pin/unpin, archive/unarchive, search, move, rename folder/chat, and single/folder/all chat export/import JSON/Markdown with preview, Merge, Replace, Undo, hostile validation, and no secrets.
+- Added robust attachments by picker/camera/drag-drop/paste for images, PDF, text, Markdown, CSV, JSON, code, and safe ZIP with previews, bounded extraction, OCR/vision routing only when supported, secret/binary/hostile validation, and context accounting.
+- Made Windows/Linux desktop the primary full app focus and Android/phone a companion controller with opt-in local/LAN bridge, pairing code, desktop approval, scoped token, pause/revoke, status/agents/tasks/approvals, and phone-to-desktop file/photo sending. No cloud relay or fake remote connection.
+- Service worker cache bumped to `agentforge-v8`.
+- Added animated context usage bar and daily/weekly/monthly provider/model usage/limit bars with user limits, local-ledger labels, provider-header quota capture when officially exposed, reset times, alerts, and unknown-limit honesty.
+
+
+- Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
+### Gemini live verification
+
+- Verified the Gemini provider live against the official API: model discovery, chat, streaming, tool calling with continuation, cancellation, thinking-level effort, exact usage, and classified 404 errors.
+- Fixed Gemini 3 tool continuations failing with HTTP 400 by preserving each function call `thoughtSignature` through parsing, streaming, history, and request rebuild.
+- Suggested Gemini model is now `gemini-3.5-flash-lite`; older Flash-Lite models can be retired for new accounts while still appearing in discovery.
+
+### Skills, providers, work intensity, and Linux
+
+- Added a complete Skills section: eight exclusive first-party A.R.J skills, catalog search/category/source filters, permission review, install/update/uninstall, global and per-agent activation, import/export, and external/community skills that remain declarative-only with source/license labels and mandatory tool approval.
+- Integrated 17 provider presets with adapter-aware requests, streaming, tool calling, model discovery where supported, classified errors/rate limits, cancellation, and honest setup-required states.
+- Added Eco, Balanced, Deep, and Max work-intensity modes. Native reasoning/thinking parameters are sent only for known supported provider/model pairs; otherwise token, tool, time, parallel-tool, and verification budgets provide the fallback. Deep/Max show cost/time warnings.
+- Added Linux x64 AppImage, `.deb`, and portable `.tar.gz` packaging with desktop entry/icon and a Linux CI workflow. Linux artifacts are unsigned.
+- Typography and layout audit: minimum readable UI text, larger code-font floor, wrapping long labels, no horizontal overflow at phone/desktop/large-font sizes, and aligned Skills/provider controls.
+- Service worker cache bumped to `agentforge-v7` and precaches `skills-data.js`.
+
 ### Animation and performance audit
 
 - Direction-aware animated view transitions on navigation (staggered first screenful), animated exits for modal/drawer/toast/guide, success/error toast icons, loading spinners, streaming caret, progress shimmer, and a sliding nav indicator. All animation uses transform/opacity only; in-place re-renders stay still.

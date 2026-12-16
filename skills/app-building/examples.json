@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply App Building to {{task}} with evidence and limitations."
+    },
+    "expected": "A complete app plan, implemented features, tests, guide, icon checks, and release limitations."
+  }
+]

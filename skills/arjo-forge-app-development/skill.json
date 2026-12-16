@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "id": "arjo-forge-app-development",
+  "name": "arjo-forge-app-development",
+  "displayName": "ARJO and FORGE App Development",
+  "version": "1.0.0",
+  "description": "Build and improve complete ARJO or FORGE applications under the approved A.R.J brand, quality, and release rules.",
+  "category": "Build",
+  "tags": [
+    "arjo",
+    "forge",
+    "brand",
+    "application",
+    "release"
+  ],
+  "owner": "A.R.J",
+  "homepage": "https://github.com/ARJ-CODEX",
+  "license": "Proprietary A.R.J License",
+  "entrypoint": "SKILL.md",
+  "triggers": [
+    "Build and improve complete ARJO or FORGE applications under the approved A.R.J brand, quality, and release rules.",
+    "Use when building, improving, auditing, or releasing an ARJO or FORGE application."
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "task": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000
+      },
+      "context": {
+        "type": "string",
+        "maxLength": 100000
+      },
+      "constraints": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "required": [
+      "task"
+    ]
+  },
+  "outputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "limitations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "nextSteps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "summary",
+      "evidence",
+      "limitations"
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_knowledge",
+      "kind": "builtin",
+      "required": false,
+      "permission": "read",
+      "approval": "always"
+    },
+    {
+      "name": "create_task",
+      "kind": "builtin",
+      "required": false,
+      "permission": "write",
+      "approval": "always"
+    },
+    {
+      "name": "mcp:*",
+      "kind": "mcp",
+      "required": false,
+      "permission": "external",
+      "approval": "always"
+    }
+  ],
+  "permissions": [
+    "filesystem.read",
+    "filesystem.write",
+    "network.read",
+    "process.execute"
+  ],
+  "safety": {
+    "declarativeOnly": true,
+    "executableCode": false,
+    "secretsAllowed": false,
+    "networkByDefault": false,
+    "destructiveActions": "explicit-confirmation",
+    "toolApproval": "always",
+    "maxInstructionChars": 30000,
+    "maxContextChars": 100000
+  },
+  "compatibility": {
+    "agentForge": "1.0.0",
+    "progressiveDisclosure": true,
+    "mcp": {
+      "promptName": "arjo-forge-app-development",
+      "resourceUri": "skill://arjo-forge-app-development",
+      "transports": [
+        "streamable-http"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "title": "Example task",
+      "input": {
+        "task": "Apply ARJO and FORGE App Development to {{task}} with evidence and limitations."
+      },
+      "expected": "A complete, tested app change that follows the brand rules, with evidence and honest limitations."
+    }
+  ],
+  "tests": [
+    {
+      "id": "arjo-forge-app-development-contract",
+      "kind": "contract",
+      "assertions": [
+        "manifest-valid",
+        "instructions-present",
+        "permissions-reviewed",
+        "no-secrets",
+        "approval-required"
+      ]
+    }
+  ],
+  "source": {
+    "type": "first-party",
+    "name": "A.R.J",
+    "url": "https://github.com/ARJ-CODEX",
+    "license": "Proprietary A.R.J License",
+    "reviewStatus": "verified"
+  }
+}

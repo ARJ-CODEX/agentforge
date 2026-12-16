@@ -1,0 +1,13 @@
+[
+  {
+    "id": "writing-content-contract",
+    "kind": "contract",
+    "assertions": [
+      "manifest-valid",
+      "instructions-present",
+      "permissions-reviewed",
+      "no-secrets",
+      "approval-required"
+    ]
+  }
+]

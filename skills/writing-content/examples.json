@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply Writing and Content to {{task}} with evidence and limitations."
+    },
+    "expected": "Polished content matched to audience and format, with factual claims checked."
+  }
+]

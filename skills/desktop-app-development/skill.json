@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-app-development",
+  "name": "desktop-app-development",
+  "displayName": "Desktop App Development",
+  "version": "1.0.0",
+  "description": "Build secure, smooth Windows and Linux desktop applications with clean process lifecycle.",
+  "category": "Engineering",
+  "tags": [
+    "desktop",
+    "windows",
+    "linux",
+    "electron",
+    "security"
+  ],
+  "owner": "A.R.J",
+  "homepage": "https://github.com/ARJ-CODEX",
+  "license": "Proprietary A.R.J License",
+  "entrypoint": "SKILL.md",
+  "triggers": [
+    "Build secure, smooth Windows and Linux desktop applications with clean process lifecycle.",
+    "Use when building or hardening a Windows or Linux desktop application."
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "task": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000
+      },
+      "context": {
+        "type": "string",
+        "maxLength": 100000
+      },
+      "constraints": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "required": [
+      "task"
+    ]
+  },
+  "outputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "limitations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "nextSteps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "summary",
+      "evidence",
+      "limitations"
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_knowledge",
+      "kind": "builtin",
+      "required": false,
+      "permission": "read",
+      "approval": "always"
+    },
+    {
+      "name": "create_task",
+      "kind": "builtin",
+      "required": false,
+      "permission": "write",
+      "approval": "always"
+    },
+    {
+      "name": "mcp:*",
+      "kind": "mcp",
+      "required": false,
+      "permission": "external",
+      "approval": "always"
+    }
+  ],
+  "permissions": [
+    "filesystem.read",
+    "filesystem.write",
+    "process.execute",
+    "network.read"
+  ],
+  "safety": {
+    "declarativeOnly": true,
+    "executableCode": false,
+    "secretsAllowed": false,
+    "networkByDefault": false,
+    "destructiveActions": "explicit-confirmation",
+    "toolApproval": "always",
+    "maxInstructionChars": 30000,
+    "maxContextChars": 100000
+  },
+  "compatibility": {
+    "agentForge": "1.0.0",
+    "progressiveDisclosure": true,
+    "mcp": {
+      "promptName": "desktop-app-development",
+      "resourceUri": "skill://desktop-app-development",
+      "transports": [
+        "streamable-http"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "title": "Example task",
+      "input": {
+        "task": "Apply Desktop App Development to {{task}} with evidence and limitations."
+      },
+      "expected": "A sandboxed desktop build with validated bridges, clean shutdown, and honest installer and signing status."
+    }
+  ],
+  "tests": [
+    {
+      "id": "desktop-app-development-contract",
+      "kind": "contract",
+      "assertions": [
+        "manifest-valid",
+        "instructions-present",
+        "permissions-reviewed",
+        "no-secrets",
+        "approval-required"
+      ]
+    }
+  ],
+  "source": {
+    "type": "first-party",
+    "name": "A.R.J",
+    "url": "https://github.com/ARJ-CODEX",
+    "license": "Proprietary A.R.J License",
+    "reviewStatus": "verified"
+  }
+}

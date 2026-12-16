@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply GitHub Release to {{task}} with evidence and limitations."
+    },
+    "expected": "A release-ready repository state, verified links, changelog, and publishing limitations."
+  }
+]

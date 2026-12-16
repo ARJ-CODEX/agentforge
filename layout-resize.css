@@ -1,0 +1,47 @@
+/* Resizable desktop layout: sidebar + browser panel.
+   Widths live in CSS variables so drag updates are one style write per
+   animation frame. Mobile (<=900px) keeps drawer + full-screen sheet. */
+:root{--sidebar-width:280px;--browser-panel-width:440px}
+@media(min-width:901px){
+  .app{grid-template-columns:var(--sidebar-width) minmax(0,1fr)}
+  .sidebar{min-width:0;overflow-x:hidden}
+  body.layout-sidebar-collapsed .app{grid-template-columns:0 minmax(0,1fr)}
+  body.layout-sidebar-collapsed .sidebar{width:0;padding-inline:0;border-right:0;transform:translateX(-105%);opacity:0;visibility:hidden;pointer-events:none}
+  .browser-panel{width:min(var(--browser-panel-width),calc(100vw - 48px));min-width:0}
+  .browser-panel.expanded{width:100vw}
+  .browser-panel.layout-collapsed{width:56px;min-width:56px}
+  .browser-panel.layout-collapsed>*:not(.layout-resize-handle):not(.layout-rail-expand){display:none!important}
+}
+.sidebar{transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .22s ease,visibility .28s}
+.app{transition:grid-template-columns .28s cubic-bezier(.22,1,.36,1)}
+.browser-panel{transition:transform .24s cubic-bezier(.2,.8,.2,1),opacity .2s ease,width .28s cubic-bezier(.22,1,.36,1)}
+body.layout-dragging .app,body.layout-dragging .sidebar,body.layout-dragging .browser-panel{transition:none!important}
+body.layout-dragging{cursor:col-resize;user-select:none}
+body.layout-dragging iframe{pointer-events:none!important}
+.layout-resize-handle{position:absolute;top:0;bottom:0;width:16px;z-index:90;cursor:col-resize;touch-action:none;outline:none;-webkit-tap-highlight-color:transparent}
+.layout-resize-handle::before{content:"";position:absolute;top:50%;left:50%;width:4px;height:72px;border-radius:999px;transform:translate(-50%,-50%);background:linear-gradient(180deg,rgba(243,214,123,.25),rgba(212,175,55,.75),rgba(217,4,41,.65),rgba(212,175,55,.75),rgba(243,214,123,.25));box-shadow:0 0 0 1px rgba(0,0,0,.35);opacity:.45;transition:opacity .18s ease,box-shadow .18s ease,transform .18s ease}
+.layout-resize-handle:hover::before,.layout-resize-handle:focus-visible::before,.layout-resize-handle.dragging::before{opacity:1;transform:translate(-50%,-50%) scaleX(1.7);box-shadow:0 0 14px 3px rgba(212,175,55,.65),0 0 26px 6px rgba(217,4,41,.35)}
+.layout-resize-handle:focus-visible{box-shadow:inset 0 0 0 2px #f3d67b}
+.layout-handle-sidebar{right:0}
+.layout-handle-browser{left:0}
+.layout-width-tip{position:absolute;top:14px;z-index:95;padding:5px 10px;border-radius:999px;border:1px solid rgba(212,175,55,.7);background:rgba(10,10,14,.92);color:#f3d67b;font-size:.875rem;font-weight:800;white-space:nowrap;opacity:0;transform:translateY(-6px);pointer-events:none;transition:opacity .16s ease,transform .16s ease}
+.layout-handle-sidebar .layout-width-tip{right:14px}
+.layout-handle-browser .layout-width-tip{left:14px}
+.layout-resize-handle:hover .layout-width-tip,.layout-resize-handle:focus-visible .layout-width-tip,.layout-resize-handle.dragging .layout-width-tip{opacity:1;transform:none}
+.layout-collapse-button{position:absolute;top:50%;z-index:96;width:26px;height:52px;padding:0;border:1px solid rgba(212,175,55,.65);background:linear-gradient(160deg,#241a10,#0b0b0f);color:#f3d67b;font-size:1rem;font-weight:900;cursor:pointer;transform:translateY(-50%);transition:box-shadow .18s ease,background .18s ease,transform .18s ease}
+.layout-collapse-button:hover{box-shadow:0 0 16px rgba(212,175,55,.55),0 0 24px rgba(217,4,41,.3);background:linear-gradient(160deg,#8f1118,#160006)}
+.layout-handle-sidebar .layout-collapse-button{right:18px;border-radius:10px 0 0 10px}
+.layout-handle-browser .layout-collapse-button{left:18px;border-radius:0 10px 10px 0}
+.layout-rail-expand{position:fixed;top:50%;z-index:210;min-width:44px;min-height:64px;padding:8px 6px;border:1px solid rgba(212,175,55,.75);background:linear-gradient(160deg,#241a10,#0b0b0f);color:#f3d67b;font-size:1.1rem;font-weight:900;cursor:pointer;transform:translateY(-50%);box-shadow:0 10px 30px rgba(0,0,0,.55);transition:box-shadow .18s ease,transform .18s ease}
+.layout-rail-expand:hover{box-shadow:0 0 18px rgba(212,175,55,.65),0 0 28px rgba(217,4,41,.35)}
+#layout-sidebar-expand{left:0;border-radius:0 14px 14px 0}
+.browser-panel .layout-rail-expand{position:absolute;right:6px;left:auto;border-radius:14px}
+@media(max-width:900px){
+  .layout-resize-handle,.layout-rail-expand{display:none!important}
+  .browser-panel{width:100%}
+}
+@media(prefers-reduced-motion:reduce){
+  .app,.sidebar,.browser-panel,.layout-resize-handle::before,.layout-width-tip,.layout-collapse-button,.layout-rail-expand{transition:none!important}
+}
+html[data-motion="reduced"] .app,html[data-motion="reduced"] .sidebar,html[data-motion="reduced"] .browser-panel,
+html[data-motion="reduced"] .layout-resize-handle::before,html[data-motion="reduced"] .layout-width-tip{transition:none!important}

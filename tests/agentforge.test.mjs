@@ -206,7 +206,7 @@ test("license, manifest, service worker, and icon declarations are correct", () 
   assert.deepEqual(manifest.icons.map((icon) => icon.sizes), ["192x192", "512x512", "512x512", "180x180"]);
   assert.deepEqual(manifest.icons.map((icon) => icon.src), ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"]);
   assert.ok(manifest.icons.every((icon) => icon.type === "image/png"));
-  assert.match(read("sw.js"), /agentforge-v6/);
+  assert.match(read("sw.js"), /agentforge-v\d+/);
   assert.doesNotMatch(read("sw.js"), /icon\.svg/);
   assert.match(read("index.html"), /apple-touch-icon\.png/);
   const svg = read("icon.svg");
@@ -243,12 +243,12 @@ test("Android and Windows workflows are present without invented secrets", () =>
 });
 
 test("bundle budget stays small", () => {
-  const files = ["index.html", "style.css", "core.js", "app.js", "guide.js"];
+  const files = ["index.html", "style.css", "core.js", "app.js", "guide.js", "skills-data.js"];
   const total = files.reduce((sum, file) => sum + fs.statSync(path.join(root, file)).size, 0);
-  /* Budget raised from 300 KB for streaming/tool loop/IndexedDB media, then
-     to 336 KB for the motion layer (view/panel/toast/loading animation,
-     reduced-motion setting); gzipped shell stays under 88 KB. */
-  assert.ok(total < 336000, `core bundle is ${total} bytes`);
+  /* Budget raised for Skills, six API protocols, token limits, folders,
+     attachments, desktop companion control, usage bars, work intensity,
+     and readable no-overflow UI, ordered permissions, compaction, branching, child agents, slash commands, diagnostics, browser/annotation/control panels. The shell remains framework-free/offline. */
+  assert.ok(total < 900000, `core bundle is ${total} bytes`);
 });
 
 test("media capabilities are honest by provider", () => {
@@ -608,7 +608,9 @@ test("URL policy strips fragments and allows IPv6 loopback/private HTTP", () => 
 
 test("platform packaging includes guide and stages only web assets for Android", () => {
   const desktopPkg = JSON.parse(read("desktop/package.json"));
-  assert.ok(desktopPkg.build.files.includes("../guide.js"));
+  assert.ok(desktopPkg.build.extraResources.some((file) => file && file.from === "../guide.js" && file.to === "guide.js"));
+  assert.ok(desktopPkg.build.extraResources.some((file) => file && file.from === "../skills-data.js" && file.to === "skills-data.js"));
+  assert.deepEqual(desktopPkg.build.linux.target.map((target) => target.target), ["AppImage", "deb", "tar.gz"]);
   const mobileConfig = JSON.parse(read("mobile/capacitor.config.json"));
   assert.equal(mobileConfig.webDir, "www");
   /* Cleartext/mixed content are enabled only so LAN Ollama/MCP over HTTP can

@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 1,
+  "id": "app-building",
+  "name": "app-building",
+  "displayName": "App Building",
+  "version": "1.0.0",
+  "description": "Build complete, practical Android and Windows applications from research through release.",
+  "category": "Build",
+  "tags": [
+    "application",
+    "android",
+    "windows",
+    "product"
+  ],
+  "owner": "A.R.J",
+  "homepage": "https://github.com/ARJ-CODEX",
+  "license": "Proprietary A.R.J License",
+  "entrypoint": "SKILL.md",
+  "triggers": [
+    "Build complete, practical Android and Windows applications from research through release.",
+    "Use when the task matches build work."
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "task": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000
+      },
+      "context": {
+        "type": "string",
+        "maxLength": 100000
+      },
+      "constraints": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "required": [
+      "task"
+    ]
+  },
+  "outputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "limitations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "nextSteps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "summary",
+      "evidence",
+      "limitations"
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_knowledge",
+      "kind": "builtin",
+      "required": false,
+      "permission": "read",
+      "approval": "always"
+    },
+    {
+      "name": "create_task",
+      "kind": "builtin",
+      "required": false,
+      "permission": "write",
+      "approval": "always"
+    },
+    {
+      "name": "mcp:*",
+      "kind": "mcp",
+      "required": false,
+      "permission": "external",
+      "approval": "always"
+    }
+  ],
+  "permissions": [
+    "filesystem.write",
+    "network.read",
+    "process.execute"
+  ],
+  "safety": {
+    "declarativeOnly": true,
+    "executableCode": false,
+    "secretsAllowed": false,
+    "networkByDefault": false,
+    "destructiveActions": "explicit-confirmation",
+    "toolApproval": "always",
+    "maxInstructionChars": 30000,
+    "maxContextChars": 100000
+  },
+  "compatibility": {
+    "agentForge": "1.0.0",
+    "progressiveDisclosure": true,
+    "mcp": {
+      "promptName": "app-building",
+      "resourceUri": "skill://app-building",
+      "transports": [
+        "streamable-http"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "title": "Example task",
+      "input": {
+        "task": "Apply App Building to {{task}} with evidence and limitations."
+      },
+      "expected": "A complete app plan, implemented features, tests, guide, icon checks, and release limitations."
+    }
+  ],
+  "tests": [
+    {
+      "id": "app-building-contract",
+      "kind": "contract",
+      "assertions": [
+        "manifest-valid",
+        "instructions-present",
+        "permissions-reviewed",
+        "no-secrets",
+        "approval-required"
+      ]
+    }
+  ],
+  "source": {
+    "type": "first-party",
+    "name": "A.R.J",
+    "url": "https://github.com/ARJ-CODEX",
+    "license": "Proprietary A.R.J License",
+    "reviewStatus": "verified"
+  }
+}

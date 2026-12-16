@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply Capacitor Android Development to {{task}} with evidence and limitations."
+    },
+    "expected": "A synced, tested Android build with lifecycle, permission, icon, and signing status reported honestly."
+  }
+]

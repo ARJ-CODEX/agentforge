@@ -1,0 +1,28 @@
+.annotate-overlay{position:fixed;inset:0;z-index:120;display:flex;flex-direction:column;background:#0b0b0f;color:#fff7e6;opacity:0;transform:translateY(12px);transition:opacity .2s ease,transform .24s cubic-bezier(.2,.8,.2,1)}
+.annotate-overlay.open{opacity:1;transform:none}
+.annotate-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:14px 18px 8px}
+.annotate-header strong{font-size:1.25rem}.annotate-header p{margin:4px 0 0;color:#e8ddc8;font-size:1rem;line-height:1.45}
+.annotate-icon-button,.annotate-tool,.annotate-small-button{white-space:nowrap;min-width:44px;min-height:44px;border:1px solid rgba(212,175,55,.5);border-radius:12px;background:#211b16;color:#fff7e6;font-size:1rem;cursor:pointer}
+.annotate-toolbar{display:flex;flex-wrap:wrap;}.annotate-toolbar>*{flex:0 0 auto}.annotate-toolbar{gap:8px;align-items:center;padding:8px 18px}
+.annotate-tool{padding:0 14px}.annotate-tool[aria-pressed="true"]{background:#8f1118;border-color:#e11d2e}
+.annotate-color{width:44px;height:44px;border:3px solid transparent;border-radius:50%;cursor:pointer}
+.annotate-color[aria-pressed="true"]{border-color:#fff;box-shadow:0 0 0 2px #d4af37}
+.annotate-color-red{background:#e11d2e}.annotate-color-gold{background:#d4af37}.annotate-color-black{background:#111}.annotate-color-white{background:#fff}
+.annotate-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;padding:8px 18px 18px}
+.annotate-stage{min-width:0;min-height:240px;display:grid;place-items:center;overflow:auto;border:1px solid rgba(255,255,255,.16);border-radius:16px;background:repeating-conic-gradient(#191922 0 25%,#111118 0 50%) 0 0/24px 24px;padding:12px}
+.annotate-canvas{display:block;max-width:100%;max-height:100%;width:auto;height:auto;touch-action:none;cursor:crosshair;border-radius:8px;box-shadow:0 16px 50px rgba(0,0,0,.5)}
+.annotate-canvas:focus-visible,.annotate-tool:focus-visible,.annotate-color:focus-visible,.annotate-primary:focus-visible,.annotate-secondary:focus-visible{outline:3px solid #f3d27a;outline-offset:2px}
+.annotate-side{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid rgba(212,175,55,.4);border-radius:16px;background:#14141b}
+.annotate-side h3{margin:4px 0 0}.annotate-note-label-wrap{display:grid;gap:8px;font-size:1rem}
+.annotate-note-input{min-height:88px;padding:12px;border:1px solid rgba(212,175,55,.55);border-radius:12px;background:#fff;color:#111;font:inherit;font-size:1rem;line-height:1.45;resize:vertical}
+.annotate-notes{display:grid;gap:8px}.annotate-empty,.annotate-privacy,.annotate-status{color:#e8ddc8;font-size:.95rem;line-height:1.45}
+.annotate-note-row{display:flex;gap:8px;align-items:stretch}
+.annotate-note-label{flex:1;min-width:0;min-height:44px;padding:10px;border:1px solid rgba(255,255,255,.16);border-radius:12px;background:#1d1d27;color:#fff7e6;text-align:left;font-size:1rem;overflow-wrap:anywhere;cursor:pointer}
+.annotate-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:auto}
+.annotate-primary,.annotate-secondary{min-height:48px;padding:0 18px;border-radius:12px;font-size:1rem;cursor:pointer}
+.annotate-primary{border:1px solid #e11d2e;background:#a30f1b;color:#fff}
+.annotate-secondary{border:1px solid rgba(212,175,55,.55);background:#211b16;color:#fff7e6}
+@media(max-width:900px){.annotate-header p{display:none}.annotate-toolbar{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.annotate-body{grid-template-columns:1fr;grid-template-rows:minmax(220px,1fr) minmax(0,44vh)}.annotate-side{max-height:none}.annotate-header{padding:12px}.annotate-toolbar,.annotate-body{padding-left:12px;padding-right:12px}}
+@media(max-width:420px){.annotate-header strong{font-size:1.1rem}.annotate-tool{padding:0 10px}.annotate-side{max-height:46vh}}
+@media(prefers-reduced-motion:reduce){.annotate-overlay{transition:none}}
+html[data-motion="reduced"] .annotate-overlay{transition:none}

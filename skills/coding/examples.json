@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply Coding to {{task}} with evidence and limitations."
+    },
+    "expected": "Working code or a reviewed diff, tests, explanation, and known limitations."
+  }
+]

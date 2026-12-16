@@ -1,0 +1,13 @@
+[
+  {
+    "id": "desktop-app-development-contract",
+    "kind": "contract",
+    "assertions": [
+      "manifest-valid",
+      "instructions-present",
+      "permissions-reviewed",
+      "no-secrets",
+      "approval-required"
+    ]
+  }
+]

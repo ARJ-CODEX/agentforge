@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply Desktop App Development to {{task}} with evidence and limitations."
+    },
+    "expected": "A sandboxed desktop build with validated bridges, clean shutdown, and honest installer and signing status."
+  }
+]

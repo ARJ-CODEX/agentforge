@@ -99,3 +99,61 @@ Tests cover hostile stored/imported data, secret exclusion, URL policy, calculat
 - Per-keystroke handlers must not split or rebuild whole documents. Cache line counts, repaint gutters only on change, debounce persistence, and refresh previews in idle time.
 - Screenshot every overlay state. The mobile drawer backdrop sat above the sidebar and blocked menu taps; only the screenshot and a hit test exposed it.
 - Headless software-rendering timings are pessimistic and noisy; compare long-task counts, DOM node counts, and structure, not single absolute numbers.
+
+## Skills, providers, intensity, and Linux lessons
+
+- A skill format is not a safety model. Transport, authorization, sandboxing, and execution policy must be defined by the host app; AgentForge therefore accepts declarative instructions only and keeps tool approval mandatory.
+- Installed skills must start disabled, external ownership/license must remain visible, and permission increases need review before update.
+- Reasoning controls are provider- and model-specific. Sending a plausible but unsupported field can break an otherwise valid request, so native patches need a conservative known-support table plus budget fallback and one safe retry without the native field.
+- Provider presets are not interchangeable endpoints. Adapter, auth header, streaming event shape, tool-call shape, model discovery, and media capability must be tested per family.
+- Packaged desktop file lists must include every runtime data file. Adding `skills-data.js` to web/PWA without desktop packaging would have broken installed apps while browser tests stayed green.
+- Readable type and no-overflow layout need explicit tests with long labels, small screens, and large fonts; shrinking text to fit is not an acceptable fix.
+- API keys in browser/local app storage are device-profile secrets, not vault-grade storage. Exports exclude them and UI warns users, but a future desktop build should use operating-system secure storage where feasible. On Linux, Electron data follows XDG user directories; protect the profile directory and do not claim Secret Service storage until it is implemented and tested.
+- Packaged Electron file lists must map files outside the desktop folder explicitly. A web test can pass while the installed app contains only `main.js`; always inspect the ASAR and smoke-test the packaged binary.
+- Provider catalogs can contain models using different protocols. A preset must not claim every catalog model works through chat completions; route by verified metadata or label the limit honestly.
+
+## Contributor credit policy
+
+- Verified bug reporters may opt in to public credit by chosen display name and GitHub profile.
+- Never publish contributor credit without both verification and explicit consent; anonymous and pseudonymous reporting must remain available.
+- Keep private data, secrets, and sensitive security details out of public reports and contributor entries.
+- Credit is recognition only and does not change A.R.J ownership, copyright, licensing, payment, or decision authority.
+
+## Protocols, folders, attachments, companion, and usage
+
+- Protocol names are user-facing contracts: keep the six selector labels exact, map each to one adapter, and test endpoint/auth/output field/stream events/tool continuation/usage/errors/cancellation per protocol with mocks plus live free/credentialed providers where available.
+- Input token limits are estimates unless a provider tokenizer/usage response proves otherwise. Truncate oldest complete units first, preserve tool-call/result groups, count attachment extracted text and tool definitions, warn visibly, and never let thinking budgets exceed the configured output maximum.
+- Conversation organization must preserve legacy data: folders, pin, archive, search, move, rename, export/import preview, Merge/Replace, and Undo need hostile validation and secret redaction; attachment metadata may export, image bytes and tokens must not.
+- Attachments are untrusted input. Validate type, magic bytes, size, dimensions, archive entries, secret-like filenames, binary-in-text, and extracted-text caps before context use. Route images to vision/OCR only when supported; otherwise warn and send metadata/extracted text.
+- Desktop is primary; phone is a controller. Pairing requires short-lived code, desktop approval, scoped token, hash-only desktop storage, rate limits, revoke, and honest unreachable states. Never fake a remote connection or expose a LAN bridge to the public internet.
+- Usage bars must label source: provider headers/API, user limit plus local ledger, local estimate, or unknown. Do not invent provider quotas or billing usage.
+
+## Secure side browser
+
+- A side browser must be a separate trust boundary: dedicated partition, no preload/Node/IPC for pages, validated navigation, blocked downloads/permissions, and popup-to-tab policy.
+- Closing a panel must destroy page views/iframes and timers, not merely hide them; tab metadata can remain for reopening without zombie processes or connections.
+- Iframe embedding is not equivalent to a desktop browser. Report frame refusal honestly and provide Open externally.
+
+## Visual annotation
+
+- Store marks in normalized 0-1000 image coordinates, not display pixels, so zoom/resizing/export cannot move the edit target.
+- Send both the annotated PNG and structured coordinates/notes; vision alone can misread small markers.
+- Cross-origin iframe capture is not available safely on web/Android. Ask for a screenshot and label the limit honestly; desktop capture must stay behind validated IPC.
+
+- Computer control must be opt-in, visible, rate-limited, and instantly revocable. Sensitive actions ask in every permission mode; secure desktops and Wayland restrictions are platform safety boundaries, not bugs to bypass.
+
+## Run-engine lessons
+
+- Permission presets are not enough: ordered rules need last-match-wins, deny must beat Full Access, secret resources need hard-deny with only exact-path explicit allow, and external paths need a separate boundary decision.
+- Child agents must inherit parent denies as final rules and a hard depth cap; otherwise delegation becomes permission widening.
+- Compaction is lossy: label summaries, preserve the original branch, keep the recent tail, prune tool output first, and allow exactly one overflow retry.
+- Branching and staged revert must be non-destructive until the user commits by sending; Redo cancels the staged state.
+- Command templates are text expansion only. Arguments must stay literal so shell metacharacters cannot become execution.
+- Every run surface needs lifecycle cleanup: abort controllers, remove listeners/timers, close MCP clients, and guard late reports after reset or quit.
+
+## System Ports lessons
+
+- Port forwarding must default to loopback; convenience must never silently become LAN/public exposure.
+- A token shown once and stored only as a hash, plus expiry/rate-limit/audit/revoke, is the minimum for network exposure.
+- Raw TCP cannot authenticate safely, so LAN/public mode is an authenticated HTTP gateway and SSH remote binds stay on remote localhost.
+- Managed servers and tunnels need process-tree cleanup and a visible kill switch to prevent zombie listeners.

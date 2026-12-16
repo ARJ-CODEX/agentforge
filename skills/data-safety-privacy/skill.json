@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "id": "data-safety-privacy",
+  "name": "data-safety-privacy",
+  "displayName": "Data Safety and Privacy",
+  "version": "1.0.0",
+  "description": "Audit data collection, storage, encryption, export, deletion, permissions, secrets, and privacy claims.",
+  "category": "Safety",
+  "tags": [
+    "privacy",
+    "security",
+    "data"
+  ],
+  "owner": "A.R.J",
+  "homepage": "https://github.com/ARJ-CODEX",
+  "license": "Proprietary A.R.J License",
+  "entrypoint": "SKILL.md",
+  "triggers": [
+    "Audit data collection, storage, encryption, export, deletion, permissions, secrets, and privacy claims.",
+    "Use when the task matches safety work."
+  ],
+  "inputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "task": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000
+      },
+      "context": {
+        "type": "string",
+        "maxLength": 100000
+      },
+      "constraints": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "required": [
+      "task"
+    ]
+  },
+  "outputs": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "limitations": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "nextSteps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "summary",
+      "evidence",
+      "limitations"
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_knowledge",
+      "kind": "builtin",
+      "required": false,
+      "permission": "read",
+      "approval": "always"
+    },
+    {
+      "name": "mcp:*",
+      "kind": "mcp",
+      "required": false,
+      "permission": "external",
+      "approval": "always"
+    }
+  ],
+  "permissions": [
+    "filesystem.read",
+    "network.read"
+  ],
+  "safety": {
+    "declarativeOnly": true,
+    "executableCode": false,
+    "secretsAllowed": false,
+    "networkByDefault": false,
+    "destructiveActions": "explicit-confirmation",
+    "toolApproval": "always",
+    "maxInstructionChars": 30000,
+    "maxContextChars": 100000
+  },
+  "compatibility": {
+    "agentForge": "1.0.0",
+    "progressiveDisclosure": true,
+    "mcp": {
+      "promptName": "data-safety-privacy",
+      "resourceUri": "skill://data-safety-privacy",
+      "transports": [
+        "streamable-http"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "title": "Example task",
+      "input": {
+        "task": "Apply Data Safety and Privacy to {{task}} with evidence and limitations."
+      },
+      "expected": "A data map, verified risks, fixes, user controls, and honest privacy wording."
+    }
+  ],
+  "tests": [
+    {
+      "id": "data-safety-privacy-contract",
+      "kind": "contract",
+      "assertions": [
+        "manifest-valid",
+        "instructions-present",
+        "permissions-reviewed",
+        "no-secrets",
+        "approval-required"
+      ]
+    }
+  ],
+  "source": {
+    "type": "first-party",
+    "name": "A.R.J",
+    "url": "https://github.com/ARJ-CODEX",
+    "license": "Proprietary A.R.J License",
+    "reviewStatus": "verified"
+  }
+}

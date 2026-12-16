@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply Web App Heavy Testing to {{task}} with evidence and limitations."
+    },
+    "expected": "Exact pass and fail counts, visual evidence, performance and accessibility findings, and honest limitations."
+  }
+]

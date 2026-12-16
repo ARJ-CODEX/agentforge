@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Example task",
+    "input": {
+      "task": "Apply MCP Client Development to {{task}} with evidence and limitations."
+    },
+    "expected": "A protocol-correct client that validates untrusted servers, requires approval, and cleans up every connection."
+  }
+]

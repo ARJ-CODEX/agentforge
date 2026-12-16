@@ -1,5 +1,10 @@
 "use strict";
-const { app, BrowserWindow, shell, session } = require("electron");
+const electron = require("electron");
+const { app, BrowserWindow, WebContentsView, shell, session, ipcMain, clipboard, desktopCapturer, globalShortcut, screen } = typeof electron === "object" ? electron : {};
+const { createControlService } = require("./control");
+const { PortManager } = require("./ports");
+const http = require("node:http");
+const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
@@ -29,8 +34,430 @@ function stopChildProcesses() {
   }, 1500);
   timer.unref();
 }
+
+/* Desktop companion bridge.
+   Windows/Linux desktop is the primary AgentForge app. The phone is a
+   companion controller for status, agents, tasks, approvals, and sending
+   files/photos to the desktop. The bridge is opt-in, local/LAN only, uses a
+   short-lived pairing code plus desktop approval, issues a scoped bearer
+   token, stores only token hashes in memory, rate-limits pairing attempts,
+   and supports pause/revoke by deleting the token. No cloud relay is used. */
+const bridge = {
+  server: null, host: "127.0.0.1", port: 47831, pairing: null,
+  requests: new Map(), tokens: new Map(), attempts: new Map(),
+  snapshot: { desktopName: "AgentForge Desktop", version: "1.0.0", agents: [], tasks: [], approvals: [], updatedAt: 0 },
+  taskQueue: [], approvalDecisions: [], fileQueue: []
+};
+function bridgeEvent(type, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("agentforge-bridge-event", { type, payload });
+}
+function hashSecret(value) {
+  return crypto.createHash("sha256").update(String(value || "")).digest("hex");
+}
+function safeEqualHash(a, b) {
+  const left = Buffer.from(String(a || ""), "hex");
+  const right = Buffer.from(String(b || ""), "hex");
+  return left.length === right.length && left.length > 0 && crypto.timingSafeEqual(left, right);
+}
+function sendJson(response, status, value) {
+  const body = JSON.stringify(value);
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
+  });
+  response.end(body);
+}
+function readJson(request, limit = 2097152) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    request.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > limit) { reject(new Error("Request body is too large.")); request.destroy(); return; }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); }
+      catch { reject(new Error("Request body must be JSON.")); }
+    });
+    request.on("error", reject);
+  });
+}
+function bridgeAuth(request, scope) {
+  const header = String(request.headers.authorization || "");
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!token) return null;
+  const record = bridge.tokens.get(hashSecret(token));
+  if (!record || record.status !== "approved") return null;
+  if (scope && !record.scopes.includes(scope)) return null;
+  record.lastSeenAt = Date.now();
+  return record;
+}
+function publicBridgeStatus() {
+  return {
+    running: Boolean(bridge.server), host: bridge.host, port: bridge.port,
+    url: bridge.server ? `http://${bridge.host === "0.0.0.0" ? "DESKTOP-LAN-IP" : bridge.host}:${bridge.port}` : "",
+    pairingExpiresAt: bridge.pairing ? bridge.pairing.expiresAt : 0,
+    requests: [...bridge.requests.values()].map(({ codeHash, token, ...request }) => request),
+    queuedTasks: bridge.taskQueue.length, queuedFiles: bridge.fileQueue.length
+  };
+}
+async function handleBridgeRequest(request, response) {
+  if (request.method === "OPTIONS") { sendJson(response, 204, {}); return; }
+  const url = new URL(request.url || "/", "http://localhost");
+  try {
+    if (request.method === "POST" && url.pathname === "/v1/pairing/requests") {
+      const remote = request.socket.remoteAddress || "unknown";
+      const attempts = (bridge.attempts.get(remote) || []).filter((at) => Date.now() - at < 600000);
+      if (attempts.length >= 8) { sendJson(response, 429, { error: "Too many pairing attempts. Wait 10 minutes." }); return; }
+      attempts.push(Date.now()); bridge.attempts.set(remote, attempts);
+      const body = await readJson(request, 16384);
+      if (!bridge.pairing || bridge.pairing.expiresAt < Date.now() || !safeEqualHash(hashSecret(body.code), bridge.pairing.codeHash)) {
+        sendJson(response, 401, { error: "Pairing code is invalid or expired." }); return;
+      }
+      const scopes = Array.isArray(body.scopes) ? body.scopes.filter((scope) => bridge.pairing.scopes.includes(scope)) : bridge.pairing.scopes;
+      const record = {
+        id: crypto.randomUUID(), deviceName: String(body.deviceName || "Phone companion").slice(0, 80),
+        scopes, status: "pending", createdAt: Date.now(), expiresAt: bridge.pairing.expiresAt, lastSeenAt: Date.now(),
+        codeHash: bridge.pairing.codeHash, token: ""
+      };
+      bridge.requests.set(record.id, record);
+      bridgeEvent("pairing-request", { id: record.id, deviceName: record.deviceName, scopes: record.scopes, status: record.status, createdAt: record.createdAt, expiresAt: record.expiresAt });
+      sendJson(response, 202, { id: record.id, status: "waiting-approval", desktopName: bridge.snapshot.desktopName });
+      return;
+    }
+    const pairingMatch = url.pathname.match(/^\/v1\/pairing\/requests\/([^/]+)$/);
+    if (request.method === "GET" && pairingMatch) {
+      const record = bridge.requests.get(pairingMatch[1]);
+      const code = request.headers["x-agentforge-pairing-code"] || "";
+      if (!record || !safeEqualHash(hashSecret(code), record.codeHash)) { sendJson(response, 404, { error: "Pairing request not found." }); return; }
+      if (record.status === "approved" && record.token) {
+        const token = record.token; record.token = "";
+        sendJson(response, 200, { id: record.id, status: "paired", token, scopes: record.scopes, desktopName: bridge.snapshot.desktopName });
+      } else sendJson(response, 200, { id: record.id, status: record.status === "pending" ? "waiting-approval" : record.status, scopes: record.scopes });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/status") {
+      if (!bridgeAuth(request, "status")) { sendJson(response, 401, { error: "Pairing token is missing, revoked, or lacks status scope." }); return; }
+      sendJson(response, 200, { ...bridge.snapshot, updatedAt: Date.now(), queuedTasks: bridge.taskQueue.length, queuedFiles: bridge.fileQueue.length });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/tasks") {
+      const auth = bridgeAuth(request, "tasks");
+      if (!auth) { sendJson(response, 401, { error: "Pairing token lacks tasks scope or was revoked." }); return; }
+      const body = await readJson(request, 65536);
+      const title = String(body.title || "").trim().slice(0, 240);
+      if (!title) { sendJson(response, 400, { error: "Task title is required." }); return; }
+      const task = { id: crypto.randomUUID(), title, detail: String(body.detail || "").slice(0, 4000), source: auth.deviceName, createdAt: Date.now() };
+      bridge.taskQueue.push(task); bridgeEvent("companion-task", task);
+      sendJson(response, 202, { id: task.id, status: "queued-on-desktop" });
+      return;
+    }
+    const approvalMatch = url.pathname.match(/^\/v1\/approvals\/([^/]+)\/decision$/);
+    if (request.method === "POST" && approvalMatch) {
+      const auth = bridgeAuth(request, "approvals");
+      if (!auth) { sendJson(response, 401, { error: "Pairing token lacks approvals scope or was revoked." }); return; }
+      const body = await readJson(request, 16384);
+      const decision = { id: approvalMatch[1], approved: body.approved === true, source: auth.deviceName, createdAt: Date.now() };
+      bridge.approvalDecisions.push(decision); bridgeEvent("companion-approval", decision);
+      sendJson(response, 202, { id: decision.id, status: decision.approved ? "approved" : "declined" });
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/attachments") {
+      const auth = bridgeAuth(request, "files");
+      if (!auth) { sendJson(response, 401, { error: "Pairing token lacks files scope or was revoked." }); return; }
+      const body = await readJson(request, 2097152);
+      const attachment = body.attachment && typeof body.attachment === "object" ? body.attachment : null;
+      if (!attachment || !attachment.name) { sendJson(response, 400, { error: "Attachment metadata is required." }); return; }
+      const queued = { id: crypto.randomUUID(), attachment, source: auth.deviceName, createdAt: Date.now() };
+      bridge.fileQueue.push(queued); bridgeEvent("companion-file", queued);
+      sendJson(response, 202, { id: queued.id, status: "queued-on-desktop" });
+      return;
+    }
+    sendJson(response, 404, { error: "Unknown AgentForge bridge endpoint." });
+  } catch (error) {
+    sendJson(response, 400, { error: String(error.message || "Bridge request failed.").slice(0, 300) });
+  }
+}
+function stopBridge() {
+  return new Promise((resolve) => {
+    bridge.pairing = null;
+    if (!bridge.server) { resolve(publicBridgeStatus()); return; }
+    const server = bridge.server; bridge.server = null;
+    server.close(() => resolve(publicBridgeStatus()));
+    setTimeout(() => resolve(publicBridgeStatus()), 1000).unref();
+  });
+}
+function startBridge(options = {}) {
+  return stopBridge().then(() => new Promise((resolve, reject) => {
+    bridge.host = options.hostMode === "lan" ? "0.0.0.0" : "127.0.0.1";
+    bridge.port = Math.min(65535, Math.max(1024, Number(options.port) || 47831));
+    bridge.pairing = {
+      codeHash: String(options.codeHash || ""), scopes: Array.isArray(options.scopes) ? options.scopes.slice(0, 10) : [],
+      expiresAt: Math.min(Date.now() + 600000, Number(options.expiresAt) || Date.now() + 600000)
+    };
+    if (!/^[a-f0-9]{64}$/.test(bridge.pairing.codeHash)) { reject(new Error("Pairing code hash is invalid.")); return; }
+    bridge.server = http.createServer((request, response) => { handleBridgeRequest(request, response); });
+    bridge.server.once("error", reject);
+    bridge.server.listen(bridge.port, bridge.host, () => resolve(publicBridgeStatus()));
+  }));
+}
+function registerBridgeIpc() {
+  ipcMain.handle("agentforge-bridge-start", (_event, options) => startBridge(options || {}));
+  ipcMain.handle("agentforge-bridge-stop", () => stopBridge());
+  ipcMain.handle("agentforge-bridge-status", () => publicBridgeStatus());
+  ipcMain.handle("agentforge-bridge-snapshot", (_event, snapshot) => {
+    if (snapshot && typeof snapshot === "object") {
+      bridge.snapshot = {
+        desktopName: String(snapshot.desktopName || "AgentForge Desktop").slice(0, 80),
+        version: String(snapshot.version || "1.0.0").slice(0, 40),
+        agents: Array.isArray(snapshot.agents) ? snapshot.agents.slice(0, 100) : [],
+        tasks: Array.isArray(snapshot.tasks) ? snapshot.tasks.slice(0, 100) : [],
+        approvals: Array.isArray(snapshot.approvals) ? snapshot.approvals.slice(0, 100) : [],
+        updatedAt: Date.now()
+      };
+    }
+    return publicBridgeStatus();
+  });
+  ipcMain.handle("agentforge-bridge-approve-pairing", (_event, requestId, approved) => {
+    const record = bridge.requests.get(String(requestId || ""));
+    if (!record) return publicBridgeStatus();
+    if (!approved) { record.status = "declined"; return publicBridgeStatus(); }
+    const token = crypto.randomBytes(32).toString("base64url");
+    record.status = "approved"; record.token = token; record.lastSeenAt = Date.now();
+    bridge.tokens.set(hashSecret(token), { id: record.id, deviceName: record.deviceName, scopes: record.scopes, status: "approved", lastSeenAt: Date.now() });
+    bridge.pairing = null;
+    return publicBridgeStatus();
+  });
+  ipcMain.handle("agentforge-bridge-revoke", (_event, requestId) => {
+    const record = bridge.requests.get(String(requestId || ""));
+    if (record) record.status = "revoked";
+    for (const [hash, token] of bridge.tokens) if (token.id === requestId) bridge.tokens.delete(hash);
+    return publicBridgeStatus();
+  });
+}
+
+/* Secure internal browser: isolated WebContentsViews in a dedicated
+   persistent partition. Pages get no preload, no Node, no device
+   permissions, and downloads are blocked. Only the AgentForge renderer
+   may drive tabs through validated IPC. */
+const browserViews = new Map();
+let browserSessionReady = false;
+function normalizeBrowserUrl(value) {
+  try {
+    const url = new URL(String(value || "").slice(0, 4096));
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "";
+    if (url.protocol === "http:" && !["localhost", "127.0.0.1", "::1"].includes(url.hostname)) url.protocol = "https:";
+    return url.toString();
+  } catch { return ""; }
+}
+function browserEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("agentforge-browser-event", payload);
+}
+function browserState(tabId, view, extra = {}) {
+  const wc = view.webContents;
+  return { tabId, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
+    canGoBack: wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack(),
+    canGoForward: wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward(), ...extra };
+}
+function ensureBrowserSession() {
+  if (browserSessionReady || !session) return;
+  const ses = session.fromPartition("persist:agentforge-browser");
+  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.on("will-download", (event, item) => {
+    event.preventDefault();
+    browserEvent({ type: "download-blocked", url: item.getURL() });
+  });
+  browserSessionReady = true;
+}
+function getBrowserView(tabId) {
+  const id = String(tabId || "").slice(0, 80);
+  if (!id || !mainWindow || mainWindow.isDestroyed()) throw new Error("Browser tab is unavailable.");
+  let view = browserViews.get(id);
+  if (view) return view;
+  if (browserViews.size >= 12) throw new Error("Browser tab limit reached.");
+  ensureBrowserSession();
+  view = new WebContentsView({ webPreferences: {
+    partition: "persist:agentforge-browser", contextIsolation: true,
+    nodeIntegration: false, sandbox: true, webSecurity: true,
+    allowRunningInsecureContent: false, spellcheck: true
+  }});
+  view.setVisible(false);
+  mainWindow.contentView.addChildView(view);
+  browserViews.set(id, view);
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    const safe = normalizeBrowserUrl(url);
+    if (safe) browserEvent({ type: "popup", url: safe });
+    return { action: "deny" };
+  });
+  wc.on("will-navigate", (event, url) => { if (!normalizeBrowserUrl(url)) event.preventDefault(); });
+  wc.on("will-attach-webview", (event) => event.preventDefault());
+  for (const name of ["did-start-loading", "did-stop-loading", "did-navigate", "did-navigate-in-page", "page-title-updated"]) {
+    wc.on(name, () => browserEvent(browserState(id, view, { type: "state" })));
+  }
+  wc.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    if (isMainFrame && code !== -3) browserEvent(browserState(id, view, { type: "error", error: description || String(code), url }));
+  });
+  wc.on("render-process-gone", (_event, details) => browserEvent(browserState(id, view, { type: "error", error: details.reason || "renderer exited" })));
+  return view;
+}
+function destroyBrowserView(tabId) {
+  const id = String(tabId || "");
+  const view = browserViews.get(id); if (!view) return;
+  browserViews.delete(id);
+  try { mainWindow?.contentView.removeChildView(view); } catch { /* Window may be closing. */ }
+  try { view.webContents.close({ waitForBeforeUnload: false }); } catch { /* Already closed. */ }
+}
+function destroyAllBrowserViews() { for (const id of [...browserViews.keys()]) destroyBrowserView(id); }
+let controlService = null;
+let controlIndicatorWindow = null;
+function updateControlIndicator(status) {
+  if (!status || !status.enabled) {
+    if (controlIndicatorWindow && !controlIndicatorWindow.isDestroyed()) controlIndicatorWindow.close();
+    controlIndicatorWindow = null;
+    return;
+  }
+  if (!controlIndicatorWindow || controlIndicatorWindow.isDestroyed()) {
+    const display = screen ? screen.getPrimaryDisplay() : { workArea: { x: 0, y: 0, width: 1280, height: 800 } };
+    controlIndicatorWindow = new BrowserWindow({
+      width: 330, height: 64, x: display.workArea.x + display.workArea.width - 346,
+      y: display.workArea.y + display.workArea.height - 80,
+      frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true,
+      focusable: false, resizable: false, show: false,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+    });
+    controlIndicatorWindow.setIgnoreMouseEvents(false);
+    controlIndicatorWindow.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(
+      "<body style='margin:0;font:600 14px system-ui;background:#160b0d;color:#ffd9a8;border:1px solid #d7263d;border-radius:999px;padding:12px 16px'>● AgentForge control enabled — Ctrl+Alt+Shift+Escape stops</body>"));
+    controlIndicatorWindow.once("ready-to-show", () => controlIndicatorWindow && controlIndicatorWindow.showInactive());
+    controlIndicatorWindow.on("closed", () => { controlIndicatorWindow = null; });
+  }
+}
+function getControlService() {
+  if (controlService) return controlService;
+  controlService = createControlService({
+    clipboard, desktopCapturer, globalShortcut, shell, trackChild: trackChildProcess,
+    emit: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("agentforge-control-event", payload);
+    },
+    onIndicator: updateControlIndicator,
+    getBrowserView,
+    destroyBrowserView,
+    listBrowserTabs: () => [...browserViews.entries()].map(([tabId, view]) => browserState(tabId, view)),
+    openBrowserTab: async (tabId, url) => {
+      const view = getBrowserView(tabId);
+      await view.webContents.loadURL(url);
+      browserEvent({ type: "agent-open", tabId, url });
+      return browserState(tabId, view);
+    },
+    focusMainWindow: () => {
+      if (!mainWindow || mainWindow.isDestroyed()) throw new Error("AgentForge window is unavailable.");
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show(); mainWindow.focus();
+    }
+  });
+  return controlService;
+}
+function registerControlIpc() {
+  ipcMain.handle("agentforge-control-configure", (event, options) => { assertRenderer(event); return getControlService().configure(options || {}); });
+  ipcMain.handle("agentforge-control-execute", (event, request) => { assertRenderer(event); return getControlService().execute(request || {}); });
+  ipcMain.handle("agentforge-control-emergency-stop", (event) => { assertRenderer(event); return getControlService().emergencyStop("renderer"); });
+  ipcMain.handle("agentforge-control-status", (event) => { assertRenderer(event); return getControlService().status(); });
+  ipcMain.handle("agentforge-control-audit", (event) => { assertRenderer(event); return getControlService().audit(); });
+}
+function assertRenderer(event) {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Untrusted browser IPC sender.");
+}
+let portManager = null;
+function getPortManager() {
+  if (!portManager) {
+    portManager = new PortManager({
+      onEvent: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("agentforge-ports-event", payload);
+      }
+    });
+  }
+  return portManager;
+}
+function registerPortsIpc() {
+  const guard = (handler) => (event, ...args) => { assertRenderer(event); return handler(...args); };
+  ipcMain.handle("agentforge-ports-list", guard(() => getPortManager().listListeningPorts()));
+  ipcMain.handle("agentforge-ports-health", guard((options) => getPortManager().healthCheck(options || {})));
+  ipcMain.handle("agentforge-ports-start-dev", guard((options) => getPortManager().startDevServer(options || {})));
+  ipcMain.handle("agentforge-ports-stop-dev", guard((id) => getPortManager().stopDevServer(id)));
+  ipcMain.handle("agentforge-ports-start-forward", guard((options) => getPortManager().startForward(options || {})));
+  ipcMain.handle("agentforge-ports-start-ssh", guard((options) => getPortManager().startSshTunnel(options || {})));
+  ipcMain.handle("agentforge-ports-stop-forward", guard((id) => getPortManager().stopForward(id)));
+  ipcMain.handle("agentforge-ports-kill-switch", guard(() => getPortManager().killSwitch()));
+  ipcMain.handle("agentforge-ports-status", guard(() => getPortManager().status()));
+}
+function registerBrowserIpc() {
+  ipcMain.handle("agentforge-browser-navigate", async (event, tabId, rawUrl) => {
+    assertRenderer(event);
+    const url = normalizeBrowserUrl(rawUrl); if (!url) throw new Error("Only http and https pages can open.");
+    const view = getBrowserView(tabId);
+    await view.webContents.loadURL(url);
+    return browserState(String(tabId), view);
+  });
+  ipcMain.handle("agentforge-browser-bounds", (event, tabId, bounds) => {
+    assertRenderer(event);
+    for (const [id, view] of browserViews) {
+      const active = id === String(tabId) && bounds && bounds.visible;
+      view.setVisible(Boolean(active));
+      if (active) view.setBounds({
+        x: Math.max(0, Math.round(Number(bounds.x) || 0)), y: Math.max(0, Math.round(Number(bounds.y) || 0)),
+        width: Math.max(0, Math.round(Number(bounds.width) || 0)), height: Math.max(0, Math.round(Number(bounds.height) || 0))
+      });
+    }
+    return true;
+  });
+  ipcMain.handle("agentforge-browser-action", (event, tabId, action) => {
+    assertRenderer(event);
+    const view = getBrowserView(tabId), wc = view.webContents;
+    if (action === "back") wc.navigationHistory ? wc.navigationHistory.goBack() : wc.goBack();
+    else if (action === "forward") wc.navigationHistory ? wc.navigationHistory.goForward() : wc.goForward();
+    else if (action === "reload") wc.reload();
+    else if (action === "stop") wc.stop();
+    else throw new Error("Unknown browser action.");
+    return browserState(String(tabId), view);
+  });
+  ipcMain.handle("agentforge-browser-zoom", (event, tabId, factor) => {
+    assertRenderer(event);
+    const view = getBrowserView(tabId);
+    const zoom = Math.min(2, Math.max(0.5, Number(factor) || 1));
+    view.webContents.setZoomFactor(zoom); return zoom;
+  });
+  ipcMain.handle("agentforge-browser-capture", async (event, tabId) => {
+    assertRenderer(event);
+    const view = getBrowserView(tabId), wc = view.webContents;
+    const image = await wc.capturePage();
+    const size = image.getSize();
+    if (!size.width || !size.height || size.width * size.height > 60000000) throw new Error("Browser capture dimensions exceed the safety limit.");
+    return { dataUrl: `data:image/png;base64,${image.toPNG().toString("base64")}`,
+      url: wc.getURL(), title: wc.getTitle(),
+      viewport: { width: size.width, height: size.height, devicePixelRatio: 1, zoom: wc.getZoomFactor() } };
+  });
+  ipcMain.handle("agentforge-browser-close-tab", (event, tabId) => { assertRenderer(event); destroyBrowserView(tabId); return true; });
+  ipcMain.handle("agentforge-browser-open-external", async (event, rawUrl) => {
+    assertRenderer(event);
+    const url = normalizeBrowserUrl(rawUrl); if (!url) throw new Error("Only http and https pages can open externally.");
+    await shell.openExternal(url); return true;
+  });
+  ipcMain.handle("agentforge-browser-clear-data", async (event) => {
+    assertRenderer(event); ensureBrowserSession();
+    const ses = session.fromPartition("persist:agentforge-browser");
+    await ses.clearStorageData(); await ses.clearCache(); return true;
+  });
+}
+
 function appRoot() {
-  const candidates = [__dirname, path.join(__dirname, "..")];
+  const candidates = [__dirname, path.join(__dirname, ".."), process.resourcesPath || ""];
   for (const candidate of candidates) {
     if (fs.existsSync(path.join(candidate, "index.html"))) return candidate;
   }
@@ -58,6 +485,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: path.join(__dirname, "preload.js"),
       webSecurity: true,
       allowRunningInsecureContent: false,
       spellcheck: true
@@ -72,13 +500,37 @@ function createWindow() {
     if (!isAllowedNavigation(url)) event.preventDefault();
   });
   mainWindow.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  mainWindow.on("closed", () => { mainWindow = null; });
+  mainWindow.on("closed", () => { destroyAllBrowserViews(); mainWindow = null; });
   mainWindow.loadFile(path.join(appRoot(), "index.html"));
+  if (process.env.AGENTFORGE_SMOKE_TEST === "1") {
+    mainWindow.webContents.once("did-finish-load", async () => {
+      try {
+        const result = await mainWindow.webContents.executeJavaScript("({ title: document.title, skills: document.body.textContent.includes('Skills'), intensity: document.body.textContent.includes('Work intensity'), overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, browser: Boolean(window.AgentForgeBrowser && window.agentForgeDesktop?.browser) })");
+        if (process.env.AGENTFORGE_BROWSER_SMOKE_URL) {
+          await mainWindow.webContents.executeJavaScript(`window.AgentForgeBrowser.open(${JSON.stringify(process.env.AGENTFORGE_BROWSER_SMOKE_URL)})`);
+          await new Promise((resolve) => setTimeout(resolve, 5000));
+          const image = await mainWindow.webContents.capturePage();
+          fs.writeFileSync(path.join(appRoot(), "docs", "screenshot-browser-electron.png"), image.toPNG());
+          result.browserViews = browserViews.size;
+          result.browserUrl = [...browserViews.values()][0]?.webContents.getURL() || "";
+          await mainWindow.webContents.executeJavaScript("window.AgentForgeBrowser.close()");
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          result.browserViewsAfterClose = browserViews.size;
+        }
+        console.log(`AGENTFORGE_SMOKE ${JSON.stringify(result)}`);
+        app.exit(result.skills && result.intensity && !result.overflow ? 0 : 2);
+      } catch (error) {
+        console.error(`AGENTFORGE_SMOKE_ERROR ${error.message}`);
+        app.exit(3);
+      }
+    });
+    setTimeout(() => { console.error("AGENTFORGE_SMOKE_TIMEOUT"); app.exit(4); }, 30000).unref();
+  }
 }
-const singleInstance = app.requestSingleInstanceLock();
-if (!singleInstance) {
+const singleInstance = app ? app.requestSingleInstanceLock() : false;
+if (app && !singleInstance) {
   app.quit();
-} else {
+} else if (app) {
   app.on("second-instance", () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -88,6 +540,10 @@ if (!singleInstance) {
   app.whenReady().then(() => {
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
+    registerBridgeIpc();
+    registerBrowserIpc();
+    registerControlIpc();
+    registerPortsIpc();
     createWindow();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -95,17 +551,22 @@ if (!singleInstance) {
   });
 }
 let quitCleanupDone = false;
-app.on("before-quit", (event) => {
+if (app) app.on("before-quit", (event) => {
   quitting = true;
+  if (portManager) portManager.killSwitch().catch(() => {});
+  if (controlService) controlService.dispose();
+  updateControlIndicator(null);
+  destroyAllBrowserViews();
+  stopBridge();
   if (quitCleanupDone || childProcesses.size === 0) { stopChildProcesses(); return; }
   event.preventDefault();
   stopChildProcesses();
   setTimeout(() => { quitCleanupDone = true; app.quit(); }, 1600);
 });
-app.on("window-all-closed", () => {
+if (app) app.on("window-all-closed", () => {
   stopChildProcesses();
   if (process.platform !== "darwin" || quitting) app.quit();
 });
-process.on("SIGTERM", () => { stopChildProcesses(); app.quit(); });
-process.on("SIGINT", () => { stopChildProcesses(); app.quit(); });
-module.exports = { isAllowedNavigation, trackChildProcess, stopChildProcesses };
+process.on("SIGTERM", () => { stopChildProcesses(); if (app) app.quit(); });
+process.on("SIGINT", () => { stopChildProcesses(); if (app) app.quit(); });
+module.exports = { normalizeBrowserUrl, isAllowedNavigation, trackChildProcess, stopChildProcesses, startBridge, stopBridge, publicBridgeStatus, handleBridgeRequest, getControlService, getPortManager };

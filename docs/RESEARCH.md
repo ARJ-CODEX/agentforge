@@ -128,3 +128,21 @@ Decisions from this pass:
 - Tool results return as `tool` role messages with the provider-issued call ID; a user decline returns a refusal result so the model can continue instead of failing the turn.
 - IndexedDB is the correct store for generated media bytes in a local-first PWA/Capacitor/Electron shell: far larger quota than localStorage, asynchronous, and available on all three platforms. Metadata stays in the bounded workspace state.
 - Capacitor Android requires `server.cleartext` and `android.allowMixedContent` for HTTP requests from the HTTPS app origin. Enabling them is safe only because AgentForge's URL policy restricts plain HTTP to localhost/private-network hosts; public endpoints must use HTTPS.
+
+## Comparable coding agents, skills, providers, and effort controls
+
+Research compared current coding-agent patterns generically. No competitor names, text, code, or assets were copied into AgentForge.
+
+Findings adopted where feasible and original:
+
+- Broad provider/model catalogs need adapter-aware requests, model discovery, capability labels, and honest setup-required states rather than one assumed endpoint shape.
+- Effort/reasoning controls use incompatible vocabularies across APIs and models. AgentForge maps Eco, Balanced, Deep, and Max conservatively, sends native fields only for known supported pairs, and falls back to token/tool/time/parallel/verification budgets.
+- Skills work best with progressive disclosure: catalog metadata first, full instructions only for relevant active skills, and summaries for the rest. The host app must still enforce permissions, declarative-only content, source/license labels, and approval.
+- Granular permissions and explicit approval for tool calls are safer than blanket trust. Sessions, agents, prompts, memory, knowledge, tasks, MCP tools, and Code Studio remain preserved features.
+- Distinct animated UI must stay smooth: transform/opacity motion, reduced-motion support, readable type, wrapping labels, and no overflow on small screens or large fonts.
+
+## Authoritative sources and A.R.J agent pattern
+
+Internal research uses official provider documentation, platform documentation, standards, and established software-engineering books and references for architecture, security, accessibility, performance, and testing. Sources are cited in internal research notes; implementation, wording, UI, and naming in AgentForge are original A.R.J work. No external code, text, design, or skill content is copied. Licenses and terms are checked before adopting any pattern, and unsupported capabilities are labeled honestly.
+
+The A.R.J agent pattern is: preserve user data and existing features; research before building; capability-driven providers and effort; declarative permissioned skills; explicit approval for tools; clear recovery and checkpoints; cost/time transparency; readable no-overflow UI on mobile and desktop; heavy automated, browser, stress, and packaged-app tests; recorded lessons reused in later apps.

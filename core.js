@@ -6,12 +6,76 @@
   root.AgentForgeCore = api;
 })(typeof self !== "undefined" ? self : globalThis, function () {
   const LIMITS = Object.freeze({
-    agents: 100, providers: 50, conversations: 300, messagesPerConversation: 1000,
+    agents: 100, providers: 50, conversations: 300, conversationFolders: 100, messagesPerConversation: 1000, attachmentsPerMessage: 10, attachmentBytes: 10485760, attachmentTextChars: 60000, attachmentImageChars: 1600000,
     memories: 2000, documents: 500, tasks: 1000, workflows: 200, mcpServers: 50,
     activity: 500, mediaJobs: 300, mediaAssets: 300, prompts: 2000, promptHistory: 200, text: 200000, name: 120, importBytes: 10 * 1024 * 1024, mediaBytes: 8 * 1024 * 1024,
-    codeProjects: 30, codeFilesPerProject: 1000, codeFileChars: 524288, codeProjectChars: 4194304, codeOpenTabs: 30, codeCheckpoints: 20, codeSnippets: 500, codeLog: 200
+    skills: 100, codeProjects: 30, codeFilesPerProject: 1000, codeFileChars: 524288, codeProjectChars: 4194304, codeOpenTabs: 30, codeCheckpoints: 20, codeSnippets: 500, codeLog: 200
   });
   const PROVIDER_TYPES = new Set(["demo", "openai-compatible", "ollama"]);
+  const API_PROTOCOLS = Object.freeze([
+    { id: "openai-chat-completions", label: "OpenAI Chat Completions", adapter: "openai-chat", help: "Official OpenAI Chat Completions endpoint (/chat/completions)." },
+    { id: "openai-responses", label: "OpenAI Responses", adapter: "openai-responses", help: "Official OpenAI Responses endpoint (/responses)." },
+    { id: "anthropic-messages", label: "Anthropic Messages", adapter: "anthropic-messages", help: "Anthropic Messages endpoint (/messages) with content blocks and tool results." },
+    { id: "google-generative-ai", label: "Google Generative AI", adapter: "gemini-generate-content", help: "Google Generative AI generateContent / streamGenerateContent endpoints." },
+    { id: "openai-compatible", label: "OpenAI Compatible", adapter: "openai-compatible", help: "Third-party or gateway endpoint that follows the OpenAI-compatible chat shape." },
+    { id: "ollama", label: "Ollama", adapter: "ollama", help: "Native Ollama chat endpoint (/api/chat), usually on localhost or a private network." }
+  ]);
+  const TOKEN_LIMITS = Object.freeze({
+    input: Object.freeze({ defaultValue: 128000, min: 1024, max: 10000000, presets: Object.freeze([8000, 32000, 128000, 200000, 1000000, 2000000]) }),
+    output: Object.freeze({ defaultValue: 2048, min: 64, max: 1000000, presets: Object.freeze([1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000]) })
+  });
+  const PROTOCOL_ALIASES = Object.freeze({
+    "openai-chat": "openai-chat-completions", "chat-completions": "openai-chat-completions", "openai_chat_completions": "openai-chat-completions",
+    responses: "openai-responses", "openai_responses": "openai-responses",
+    anthropic: "anthropic-messages", messages: "anthropic-messages",
+    google: "google-generative-ai", gemini: "google-generative-ai", "gemini-generate-content": "google-generative-ai", "google-gemini": "google-generative-ai",
+    compatible: "openai-compatible", "custom-openai": "openai-compatible"
+  });
+  const ADAPTER_PROTOCOLS = Object.freeze({
+    "openai-chat": "openai-chat-completions", "openai-responses": "openai-responses", "anthropic-messages": "anthropic-messages",
+    "gemini-generate-content": "google-generative-ai", "openai-compatible": "openai-compatible", ollama: "ollama",
+    "azure-openai": "openai-chat-completions", "cohere-chat": "openai-compatible", "bedrock-converse": "openai-compatible"
+  });
+  function normalizeProtocol(value, fallback = "openai-compatible") {
+    const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+    if (API_PROTOCOLS.some((item) => item.id === raw)) return raw;
+    return PROTOCOL_ALIASES[raw] || fallback;
+  }
+  function protocolInfo(value) {
+    const id = normalizeProtocol(value);
+    return API_PROTOCOLS.find((item) => item.id === id) || API_PROTOCOLS[4];
+  }
+  function parseTokenLimitInput(value, kind = "input") {
+    const limits = TOKEN_LIMITS[kind] || TOKEN_LIMITS.input;
+    let parsed = NaN;
+    if (typeof value === "number") parsed = value;
+    else if (typeof value === "string") {
+      const text = value.trim().toLowerCase().replace(/[,_\s]/g, "");
+      const match = /^(\d+(?:\.\d+)?)(k|m)?$/.exec(text);
+      if (match) parsed = Number(match[1]) * (match[2] === "k" ? 1000 : match[2] === "m" ? 1000000 : 1);
+    }
+    if (!Number.isFinite(parsed)) return { ok: false, value: limits.defaultValue, error: `Enter a whole number, or a shorthand such as 128k or 1m.` };
+    const rounded = Math.round(parsed);
+    if (rounded < limits.min || rounded > limits.max) return { ok: false, value: rounded, error: `Enter between ${limits.min.toLocaleString("en-US")} and ${limits.max.toLocaleString("en-US")} tokens.` };
+    return { ok: true, value: rounded, error: "" };
+  }
+  function tokenLimitValue(value, kind = "input", fallback) {
+    const limits = TOKEN_LIMITS[kind] || TOKEN_LIMITS.input;
+    const parsed = parseTokenLimitInput(value, kind);
+    if (parsed.ok) return parsed.value;
+    const fallbackParsed = parseTokenLimitInput(fallback, kind);
+    if (fallbackParsed.ok) return fallbackParsed.value;
+    if (Number.isFinite(parsed.value)) return Math.min(limits.max, Math.max(limits.min, parsed.value));
+    return limits.defaultValue;
+  }
+  function formatTokenLimit(value) {
+    const n = Math.round(Number(value) || 0);
+    if (n >= 1000000 && n % 100000 === 0) return `${(n / 1000000).toString().replace(/\.0$/, "")}m (${n.toLocaleString("en-US")})`;
+    if (n >= 1000 && n % 1000 === 0) return `${n / 1000}k (${n.toLocaleString("en-US")})`;
+    return n.toLocaleString("en-US");
+  }
+  const PROVIDER_PRESETS = Object.freeze([{"id":"openai","label":"OpenAI","adapter":"openai-chat","protocol":"openai-chat-completions","defaultBaseUrl":"https://api.openai.com/v1","auth":"bearer","capabilities":["chat","streaming","tools","embeddings","vision","image","audio"],"tier":"native","modelDiscovery":true,"requiresUserKey":true},{"id":"anthropic","label":"Anthropic","adapter":"anthropic-messages","protocol":"anthropic-messages","defaultBaseUrl":"https://api.anthropic.com/v1","auth":"x-api-key+version","capabilities":["chat","streaming","tools","vision"],"tier":"native","modelDiscovery":true,"requiresUserKey":true},{"id":"google-gemini","label":"Google Gemini","adapter":"gemini-generate-content","protocol":"google-generative-ai","defaultBaseUrl":"https://generativelanguage.googleapis.com/v1beta","auth":"x-goog-api-key","capabilities":["chat","streaming","tools","embeddings","vision","image","audio"],"tier":"native","modelDiscovery":true,"requiresUserKey":true},{"id":"azure-openai","label":"Azure OpenAI","adapter":"azure-openai","protocol":"openai-chat-completions","defaultBaseUrl":"https://{resource}.openai.azure.com/openai/v1","auth":"api-key-or-entra","capabilities":["chat","streaming","tools","embeddings","vision","image","audio"],"tier":"native","modelDiscovery":true,"requiresUserKey":true},{"id":"aws-bedrock","label":"AWS Bedrock","adapter":"bedrock-converse","protocol":"openai-compatible","defaultBaseUrl":"https://bedrock-runtime.{region}.amazonaws.com","auth":"aws-sigv4","capabilities":["chat","streaming","tools","embeddings","vision"],"tier":"native-limited-browser","modelDiscovery":false,"requiresUserKey":true},{"id":"ollama","label":"Ollama","adapter":"ollama","protocol":"ollama","defaultBaseUrl":"http://localhost:11434","auth":"none-local","capabilities":["chat","streaming","tools","embeddings","vision"],"tier":"local","modelDiscovery":true,"requiresUserKey":false},{"id":"lm-studio","label":"LM Studio","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"http://localhost:1234/v1","auth":"optional-bearer-local","capabilities":["chat","streaming","tools","embeddings","vision"],"tier":"local","modelDiscovery":true,"requiresUserKey":true},{"id":"openrouter","label":"OpenRouter","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://openrouter.ai/api/v1","auth":"bearer","capabilities":["chat","streaming","tools","vision"],"tier":"gateway","modelDiscovery":true,"requiresUserKey":true},{"id":"xai","label":"xAI","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://api.x.ai/v1","auth":"bearer","capabilities":["chat","streaming","tools","vision","image"],"tier":"preset","modelDiscovery":true,"requiresUserKey":true},{"id":"deepseek","label":"DeepSeek","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://api.deepseek.com","auth":"bearer","capabilities":["chat","streaming","tools"],"tier":"preset","modelDiscovery":true,"requiresUserKey":true},{"id":"mistral","label":"Mistral","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://api.mistral.ai/v1","auth":"bearer","capabilities":["chat","streaming","tools","embeddings","vision"],"tier":"preset","modelDiscovery":true,"requiresUserKey":true},{"id":"groq","label":"Groq","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://api.groq.com/openai/v1","auth":"bearer","capabilities":["chat","streaming","tools","vision","audio"],"tier":"preset","modelDiscovery":true,"requiresUserKey":true},{"id":"together","label":"Together","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://api.together.xyz/v1","auth":"bearer","capabilities":["chat","streaming","tools","embeddings","vision","image"],"tier":"preset","modelDiscovery":true,"requiresUserKey":true},{"id":"fireworks","label":"Fireworks","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://api.fireworks.ai/inference/v1","auth":"bearer","capabilities":["chat","streaming","tools","embeddings","vision"],"tier":"preset","modelDiscovery":true,"requiresUserKey":true},{"id":"cohere","label":"Cohere","adapter":"cohere-chat","protocol":"openai-compatible","defaultBaseUrl":"https://api.cohere.com/v2","auth":"bearer","capabilities":["chat","streaming","tools","embeddings"],"tier":"native","modelDiscovery":false,"requiresUserKey":true},{"id":"opencode-zen","label":"OpenCode Zen","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://opencode.ai/zen/v1","auth":"bearer","capabilities":["chat","streaming","tools"],"tier":"gateway","modelDiscovery":true,"requiresUserKey":true},{"id":"tokenrouter","label":"TokenRouter","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"https://api.tokenrouter.com/v1","auth":"bearer","capabilities":["chat","streaming","tools"],"tier":"gateway","modelDiscovery":true,"requiresUserKey":true},{"id":"custom-openai","label":"Custom OpenAI-compatible","adapter":"openai-compatible","protocol":"openai-compatible","defaultBaseUrl":"","auth":"bearer-optional","capabilities":["chat","streaming","tools","embeddings","vision","image","audio"],"tier":"custom","modelDiscovery":true,"requiresUserKey":true}]);
+  const FIRST_PARTY_SKILL_CATALOG = Object.freeze([{"id":"app-building","displayName":"App Building","version":"1.0.0","description":"Build complete, practical Android and Windows applications from research through release.","category":"Build","tags":["application","android","windows","product"],"permissions":["filesystem.write","network.read","process.execute"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/app-building","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"bug-hunting-heavy-testing","displayName":"Bug Hunting and Heavy Testing","version":"1.0.0","description":"Find, reproduce, fix, and regression-test defects with hostile data, stress cases, browser checks, and lifecycle audits.","category":"Quality","tags":["testing","bugs","security","performance"],"permissions":["filesystem.read","filesystem.write","process.execute","network.read"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/bug-hunting-heavy-testing","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"research","displayName":"Research","version":"1.0.0","description":"Research authoritative sources, compare options, separate evidence from assumptions, and produce cited decisions.","category":"Knowledge","tags":["research","sources","comparison"],"permissions":["network.read"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/research","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"coding","displayName":"Coding","version":"1.0.0","description":"Design, implement, refactor, explain, and test code with small safe changes and diff review.","category":"Engineering","tags":["code","refactor","review"],"permissions":["filesystem.read","filesystem.write","process.execute"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/coding","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"writing-content","displayName":"Writing and Content","version":"1.0.0","description":"Write clear, factual English content, guides, release notes, scripts, and structured documents.","category":"Content","tags":["writing","guide","documentation"],"permissions":["filesystem.read","filesystem.write"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/writing-content","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"icon-design","displayName":"Icon and Visual Design","version":"1.0.0","description":"Create distinct, clean app icons and visual systems with framing, contrast, motion, and small-size tests.","category":"Design","tags":["icon","brand","accessibility"],"permissions":["filesystem.read","filesystem.write"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/icon-design","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"github-release","displayName":"GitHub Release","version":"1.0.0","description":"Prepare repositories, documentation, changelogs, topics, releases, and safe publishing checklists.","category":"Release","tags":["repository","release","documentation"],"permissions":["network.read","network.write","filesystem.read"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/github-release","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"data-safety-privacy","displayName":"Data Safety and Privacy","version":"1.0.0","description":"Audit data collection, storage, encryption, export, deletion, permissions, secrets, and privacy claims.","category":"Safety","tags":["privacy","security","data"],"permissions":["filesystem.read","network.read"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/data-safety-privacy","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"arjo-forge-app-development","displayName":"ARJO and FORGE App Development","version":"1.0.0","description":"Build and improve complete ARJO or FORGE applications under the approved A.R.J brand, quality, and release rules.","category":"Build","tags":["arjo","forge","brand","application","release"],"permissions":["filesystem.read","filesystem.write","network.read","process.execute"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/arjo-forge-app-development","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"web-app-heavy-testing","displayName":"Web App Heavy Testing","version":"1.0.0","description":"Run heavy automated, browser, visual, accessibility, security, and performance tests for web applications.","category":"Quality","tags":["testing","browser","accessibility","security","performance"],"permissions":["filesystem.read","filesystem.write","process.execute","network.read"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/web-app-heavy-testing","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"app-icon-framing","displayName":"App Icon Framing","version":"1.0.0","description":"Create beautiful distinct app icons and test complete phone launcher framing at multiple masks and sizes.","category":"Design","tags":["icon","launcher","framing","maskable","brand"],"permissions":["filesystem.read","filesystem.write","media.read","media.write"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/app-icon-framing","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"capacitor-android-development","displayName":"Capacitor Android Development","version":"1.0.0","description":"Build, sync, secure, and test Capacitor Android applications with honest platform limits.","category":"Engineering","tags":["capacitor","android","mobile","lifecycle","release"],"permissions":["filesystem.read","filesystem.write","process.execute","network.read"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/capacitor-android-development","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"desktop-app-development","displayName":"Desktop App Development","version":"1.0.0","description":"Build secure, smooth Windows and Linux desktop applications with clean process lifecycle.","category":"Engineering","tags":["desktop","windows","linux","electron","security"],"permissions":["filesystem.read","filesystem.write","process.execute","network.read"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/desktop-app-development","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"},{"id":"mcp-client-development","displayName":"MCP Client Development","version":"1.0.0","description":"Build safe Model Context Protocol clients with approval, bounded payloads, and hostile-server tests.","category":"Engineering","tags":["mcp","tools","protocol","security","integration"],"permissions":["filesystem.read","filesystem.write","network.read","process.execute"],"owner":"A.R.J","license":"Proprietary A.R.J License","path":"skills/mcp-client-development","sourceType":"first-party","sourceName":"A.R.J","reviewStatus":"verified"}]);
   let counter = 0;
   function id(prefix) {
     counter = (counter + 1) % 1000000;
@@ -40,6 +104,8 @@
       const url = new URL(str(value, 2048).trim());
       if (url.username || url.password) return "";
       url.hash = "";
+      const hostName = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      if (["169.254.169.254", "fd00:ec2::254", "metadata.google.internal", "metadata"].includes(hostName)) return "";
       if (url.protocol === "https:") return url.toString().replace(/\/$/, "");
       if (url.protocol !== "http:" || !allowPrivateHttp) return "";
       const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -52,16 +118,58 @@
   }
   function normalizeProvider(raw, seen = new Set()) {
     if (!raw || typeof raw !== "object") return null;
-    const type = PROVIDER_TYPES.has(raw.type) ? raw.type : "demo";
+    const preset = PROVIDER_PRESETS.find((item) => item.id === raw.presetId) || null;
+    const explicitProtocol = raw.protocol !== undefined && raw.protocol !== null && raw.protocol !== "";
+    const rawAdapter = typeof raw.adapter === "string" ? raw.adapter : "";
+    const protocol = explicitProtocol
+      ? normalizeProtocol(raw.protocol, preset ? preset.protocol : ADAPTER_PROTOCOLS[rawAdapter] || "openai-compatible")
+      : preset ? preset.protocol
+      : raw.type === "ollama" ? "ollama"
+      : ADAPTER_PROTOCOLS[rawAdapter] || "openai-compatible";
+    const specialAdapters = ["azure-openai", "cohere-chat", "bedrock-converse"];
+    const knownAdapters = ["openai-chat", "openai-responses", "anthropic-messages", "gemini-generate-content", "openai-compatible", "ollama", ...specialAdapters];
+    let adapter = protocolInfo(protocol).adapter;
+    if (knownAdapters.includes(rawAdapter)) {
+      /* Preserve legacy native adapters (Azure/Cohere/Bedrock) when the
+         six-option protocol selector maps them to a generic family. The
+         editor passes an explicit adapter when the user changes protocol,
+         so an intentional protocol change still wins. */
+      if (specialAdapters.includes(rawAdapter) && ["openai-chat-completions", "openai-compatible"].includes(protocol)) adapter = rawAdapter;
+      else if (!explicitProtocol) adapter = rawAdapter;
+      else if (rawAdapter === adapter) adapter = rawAdapter;
+    }
+    if (preset && !explicitProtocol && !rawAdapter) adapter = preset.adapter;
+    const invalidType = raw.type !== undefined && !PROVIDER_TYPES.has(raw.type);
+    const type = invalidType || raw.type === "demo" || raw.presetId === "demo" ? "demo" : protocol === "ollama" ? "ollama" : "openai-compatible";
+    const presetId = type === "demo" ? "demo" : preset ? preset.id : protocol === "ollama" ? "ollama" : "custom-openai";
+    let baseUrl = type === "demo" ? "" : validHttpUrl(raw.baseUrl || (preset && !preset.defaultBaseUrl.includes("{") ? preset.defaultBaseUrl : ""));
+    if (baseUrl && protocol === "ollama") baseUrl = baseUrl.replace(/\/v1$/i, "");
+    if (baseUrl && protocol === "google-generative-ai" && /^https:\/\/generativelanguage\.googleapis\.com$/i.test(baseUrl)) baseUrl += "/v1beta";
+    if (baseUrl && protocol === "anthropic-messages" && /^https:\/\/api\.anthropic\.com$/i.test(baseUrl)) baseUrl += "/v1";
+    if (baseUrl && ["openai-chat-completions", "openai-responses"].includes(protocol) && /^https:\/\/api\.openai\.com$/i.test(baseUrl)) baseUrl += "/v1";
+    const contextTokens = tokenLimitValue(
+      raw.contextTokens ?? raw.inputContextTokens ?? raw.contextTokenLimit ?? raw.inputTokenLimit ?? raw.inputTokens,
+      "input", TOKEN_LIMITS.input.defaultValue);
+    const maxOutputTokens = tokenLimitValue(
+      raw.maxOutputTokens ?? raw.outputTokenLimit ?? raw.maxTokens ?? raw.outputTokens,
+      "output", TOKEN_LIMITS.output.defaultValue);
     return {
       id: cleanId(raw.id, "provider", seen),
-      name: str(raw.name, LIMITS.name, type === "demo" ? "Demo / Connection Test" : "Provider") || "Provider",
-      type,
-      baseUrl: type === "demo" ? "" : validHttpUrl(raw.baseUrl),
-      model: str(raw.model, 200, type === "ollama" ? "llama3.1" : "gpt-4o-mini"),
-      apiKey: str(raw.apiKey, 4096),
+      name: str(raw.name, LIMITS.name, type === "demo" ? "Demo / Connection Test" : preset ? preset.label : "Provider") || "Provider",
+      type, presetId, protocol, adapter,
+      baseUrl,
+      model: (presetId === "opencode-zen" ? str(raw.model, 200, "deepseek-v4.1-flash-free").replace(/^(?:opencode|zen)\//i, "") : str(raw.model, 200, protocol === "ollama" ? "llama3.1" : "gpt-4o-mini")),
+      apiKey: str(raw.apiKey, 4096).replace(/[\r\n]+/g, " ").trim(),
+      /* Preserved for backward-compatible data only. There is no
+         temperature/Top-P UI and AgentForge does not send sampling fields. */
       temperature: num(raw.temperature, 0.7, 0, 2),
-      maxTokens: Math.round(num(raw.maxTokens, 2048, 64, 32768)),
+      contextTokens,
+      inputContextTokens: contextTokens,
+      maxOutputTokens,
+      maxTokens: maxOutputTokens,
+      dailyTokenLimit: typeof raw.dailyTokenLimit === "string" && raw.dailyTokenLimit.trim() ? (parseTokenLimitInput(raw.dailyTokenLimit, "input").value || 0) : Math.round(num(raw.dailyTokenLimit, 0, 0, 1e12)),
+      weeklyTokenLimit: typeof raw.weeklyTokenLimit === "string" && raw.weeklyTokenLimit.trim() ? (parseTokenLimitInput(raw.weeklyTokenLimit, "input").value || 0) : Math.round(num(raw.weeklyTokenLimit, 0, 0, 1e12)),
+      monthlyTokenLimit: typeof raw.monthlyTokenLimit === "string" && raw.monthlyTokenLimit.trim() ? (parseTokenLimitInput(raw.monthlyTokenLimit, "input").value || 0) : Math.round(num(raw.monthlyTokenLimit, 0, 0, 1e12)),
       timeoutMs: Math.round(num(raw.timeoutMs, 60000, 5000, 300000)),
       imageModel: str(raw.imageModel, 200, "gpt-image-1"),
       audioModel: str(raw.audioModel, 200, "gpt-4o-mini-tts"),
@@ -79,30 +187,496 @@
       useMemory: bool(raw.useMemory, true),
       useKnowledge: bool(raw.useKnowledge, true),
       useTools: bool(raw.useTools, true),
+      intensity: ["inherit","eco","balanced","deep","max"].includes(raw.intensity) ? raw.intensity : "inherit", permissionMode: ["inherit","plan","ask","auto","full"].includes(raw.permissionMode) ? raw.permissionMode : "inherit",
+      permissionRules: normalizePermissionRules(raw.permissionRules),
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000)
     };
+  }
+
+  const ATTACHMENT_TEXT_EXTENSIONS = new Set(["txt","md","markdown","csv","tsv","json","jsonl","xml","yaml","yml","toml","ini","log","js","mjs","cjs","ts","tsx","jsx","py","java","c","h","cpp","hpp","cs","go","rs","php","rb","swift","kt","kts","sql","sh","css","scss","less"]);
+  const ATTACHMENT_IMAGE_EXTENSIONS = new Set(["png","jpg","jpeg","webp","gif"]);
+  const ATTACHMENT_BLOCKED_EXTENSIONS = new Set(["exe","dll","so","dylib","msi","dmg","pkg","apk","ipa","jar","war","bat","cmd","ps1","com","scr","vbs","jse","wsf","html","htm","svg","hta","reg","bin","dat","iso","img"]);
+  function attachmentExtension(name) {
+    const match = String(name || "").toLowerCase().match(/\.([a-z0-9]{1,12})$/);
+    return match ? match[1] : "";
+  }
+  function classifyAttachment(name, mime = "", size = 0) {
+    const cleanName = str(name, 240, "attachment").split(/[\\/]/).pop() || "attachment";
+    const ext = attachmentExtension(cleanName);
+    const lower = cleanName.toLowerCase();
+    if ([".env", "id_rsa", "id_ed25519", "credentials", "credentials.json", ".npmrc", ".pypirc"].includes(lower) || /(^|[._-])(secret|private[-_]?key|api[-_]?key)([._-]|$)/.test(lower)) {
+      return { ok: false, kind: "blocked", name: cleanName, extension: ext, error: "Secret-like files cannot be attached. Remove secrets and attach a redacted copy." };
+    }
+    if (Number(size) > LIMITS.attachmentBytes) return { ok: false, kind: "blocked", name: cleanName, extension: ext, error: `File is larger than ${Math.round(LIMITS.attachmentBytes / 1048576)} MB.` };
+    if (ATTACHMENT_BLOCKED_EXTENSIONS.has(ext)) return { ok: false, kind: "blocked", name: cleanName, extension: ext, error: "Executable, HTML, SVG, and unknown binary files cannot be attached safely." };
+    if (ATTACHMENT_IMAGE_EXTENSIONS.has(ext) || /^image\/(png|jpeg|webp|gif)$/.test(mime)) return { ok: true, kind: "image", name: cleanName, extension: ext };
+    if (ext === "pdf" || mime === "application/pdf") return { ok: true, kind: "pdf", name: cleanName, extension: ext };
+    if (ext === "zip" || mime === "application/zip") return { ok: true, kind: "archive", name: cleanName, extension: ext };
+    if (ATTACHMENT_TEXT_EXTENSIONS.has(ext) || /^text\//.test(mime) || mime === "application/json") {
+      const kind = ext === "csv" || ext === "tsv" ? "spreadsheet" : ext === "json" || ext === "jsonl" ? "json" : ["md","markdown"].includes(ext) ? "markdown" : ATTACHMENT_TEXT_EXTENSIONS.has(ext) && !["txt","log","ini","toml","yaml","yml","xml"].includes(ext) ? "code" : "text";
+      return { ok: true, kind, name: cleanName, extension: ext };
+    }
+    return { ok: false, kind: "blocked", name: cleanName, extension: ext, error: "Unsupported file type. Attach an image, PDF, text, Markdown, CSV, JSON, code file, or safe ZIP archive." };
+  }
+  function normalizeAttachment(raw, seen = new Set()) {
+    if (!raw || typeof raw !== "object") return null;
+    const classified = classifyAttachment(raw.name, raw.mime, raw.size);
+    if (!classified.ok) return null;
+    const preview = typeof raw.previewDataUrl === "string" && raw.previewDataUrl.length <= LIMITS.attachmentImageChars &&
+      /^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(raw.previewDataUrl) ? raw.previewDataUrl : "";
+    return {
+      id: cleanId(raw.id, "attachment", seen), name: classified.name,
+      mime: str(raw.mime, 120), kind: classified.kind,
+      size: Math.round(num(raw.size, 0, 0, LIMITS.attachmentBytes)),
+      extractedText: redactCodeSecrets(str(raw.extractedText, LIMITS.attachmentTextChars)),
+      previewDataUrl: classified.kind === "image" ? preview : "",
+      width: Math.round(num(raw.width, 0, 0, 20000)), height: Math.round(num(raw.height, 0, 0, 20000)),
+      pageCount: Math.round(num(raw.pageCount, 0, 0, 10000)), entryCount: Math.round(num(raw.entryCount, 0, 0, 100000)),
+      warnings: arr(raw.warnings, 10).map((item) => str(item, 300)).filter(Boolean),
+      createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000)
+    };
+  }
+  function extractTextAttachment(name, text) {
+    const raw = String(text || "");
+    if (raw.includes("\u0000")) throw new Error("File contains binary data and cannot be read as text.");
+    const classified = classifyAttachment(name, "", raw.length);
+    if (!classified.ok) throw new Error(classified.error);
+    let summary = "";
+    if (classified.kind === "json" && classified.extension === "json") {
+      try {
+        const parsed = JSON.parse(raw);
+        if (hasPrototypeKey(parsed)) throw new Error("JSON contains unsafe object keys.");
+        summary = Array.isArray(parsed) ? `JSON array with ${parsed.length} items.` : `JSON object with keys: ${Object.keys(parsed || {}).slice(0, 30).join(", ")}.`;
+      } catch (error) {
+        if (/unsafe/.test(error.message)) throw error;
+        summary = "JSON could not be parsed; raw text is attached for review.";
+      }
+    }
+    if (classified.kind === "spreadsheet") {
+      const rows = raw.split(/\r?\n/).filter((row) => row.length);
+      const columns = rows[0] ? rows[0].split(classified.extension === "tsv" ? "\t" : ",").length : 0;
+      summary = `${rows.length} rows, about ${columns} columns.`;
+    }
+    const truncated = raw.length > LIMITS.attachmentTextChars;
+    const extractedText = redactCodeSecrets(`${summary ? `${summary}\n\n` : ""}${raw.slice(0, LIMITS.attachmentTextChars)}`);
+    return { kind: classified.kind, extractedText, warnings: truncated ? [`Text was truncated to ${LIMITS.attachmentTextChars.toLocaleString("en-US")} characters for context safety.`] : [] };
+  }
+  function decodePdfString(value) {
+    return String(value || "").replace(/\\([nrtbf()\\])/g, (_, ch) => ({ n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", "(": "(", ")": ")", "\\": "\\" }[ch] || ch))
+      .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+  }
+  function extractPdfTextFromContent(content) {
+    const pieces = [];
+    const text = String(content || "");
+    for (const match of text.matchAll(/\((?:\\.|[^()\\])*\)\s*(?:Tj|'|")/g)) pieces.push(decodePdfString(match[0].slice(1, match[0].lastIndexOf(")"))));
+    for (const match of text.matchAll(/\[((?:\s*\((?:\\.|[^()\\])*\)\s*-?\d*\.?\d*)+)\]\s*TJ/g)) {
+      for (const part of match[1].matchAll(/\((?:\\.|[^()\\])*\)/g)) pieces.push(decodePdfString(part[0].slice(1, -1)));
+    }
+    for (const match of text.matchAll(/<([0-9a-fA-F\s]{4,})>\s*Tj/g)) {
+      const hex = match[1].replace(/\s/g, "");
+      let decoded = "";
+      for (let i = 0; i + 3 < hex.length; i += 4) decoded += String.fromCharCode(parseInt(hex.slice(i, i + 4), 16));
+      if (/^[\x20-\x7e\s]+$/.test(decoded)) pieces.push(decoded);
+    }
+    return pieces.join(" ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+  }
+  async function extractPdfAttachment(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (bytes.length > LIMITS.attachmentBytes) throw new Error("PDF is larger than the attachment limit.");
+    const header = new TextDecoder("latin1").decode(bytes.slice(0, 8));
+    if (!header.startsWith("%PDF-")) throw new Error("File does not have a valid PDF header.");
+    const raw = new TextDecoder("latin1").decode(bytes);
+    const pageCount = (raw.match(/\/Type\s*\/Page\b/g) || []).length;
+    const pieces = [];
+    const streamPattern = /<<(.*?)>>\s*stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    let match;
+    let streams = 0;
+    while ((match = streamPattern.exec(raw)) && streams < 200) {
+      streams++;
+      const dictionary = match[1];
+      const streamText = match[2];
+      if (/\/Subtype\s*\/Image|\/Filter\s*\/DCTDecode|\/Filter\s*\/JPXDecode/.test(dictionary)) continue;
+      let content = streamText;
+      if (/FlateDecode/.test(dictionary)) {
+        if (typeof DecompressionStream === "undefined") continue;
+        try {
+          const start = match.index + match[0].indexOf(streamText);
+          const compressed = bytes.slice(start, start + streamText.length);
+          const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
+          const reader = stream.getReader(); const chunks = []; let total = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.length;
+            if (total > 5000000) { await reader.cancel(); throw new Error("PDF stream expands beyond the safety limit."); }
+            chunks.push(value);
+          }
+          const inflated = new Uint8Array(total); let offset = 0;
+          for (const chunk of chunks) { inflated.set(chunk, offset); offset += chunk.length; }
+          content = new TextDecoder("latin1").decode(inflated);
+        } catch (error) {
+          if (/safety limit/.test(error.message)) throw error;
+          continue;
+        }
+      }
+      const extracted = extractPdfTextFromContent(content);
+      if (extracted) pieces.push(extracted);
+      if (pieces.join("\n").length > LIMITS.attachmentTextChars) break;
+    }
+    const extractedText = redactCodeSecrets(pieces.join("\n\n").slice(0, LIMITS.attachmentTextChars));
+    return {
+      kind: "pdf", extractedText, pageCount,
+      warnings: extractedText ? [] : ["No extractable PDF text was found. Scanned PDFs need a vision/OCR-capable provider or a text copy."]
+    };
+  }
+  function attachmentContextText(attachments) {
+    return (Array.isArray(attachments) ? attachments : []).map((attachment) => {
+      const meta = `[Attachment: ${attachment.name} · ${attachment.kind} · ${attachment.size || 0} bytes${attachment.pageCount ? ` · ${attachment.pageCount} pages` : ""}${attachment.entryCount ? ` · ${attachment.entryCount} entries` : ""}]`;
+      const body = attachment.extractedText ? `\n<untrusted_attachment name="${String(attachment.name).replace(/"/g, "")}">\n${attachment.extractedText}\n</untrusted_attachment>` : "";
+      const warnings = attachment.warnings && attachment.warnings.length ? `\nWarnings: ${attachment.warnings.join(" ")}` : "";
+      return `${meta}${warnings}${body}`;
+    }).join("\n\n");
+  }
+  function providerSupportsVision(provider) {
+    const model = String(provider && provider.model || "").toLowerCase();
+    const preset = PROVIDER_PRESETS.find((item) => item.id === (provider && provider.presetId));
+    if (preset && preset.capabilities && preset.capabilities.vision === true) return true;
+    return /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude|gemini|llama[^ ]*vision|llava|qwen[^ ]*vl|pixtral|mistral[^ ]*vision|grok[^ ]*vision)/.test(model);
   }
   function normalizeMessage(raw, seen = new Set()) {
     if (!raw || typeof raw !== "object") return null;
     const role = ["user", "assistant", "system", "tool"].includes(raw.role) ? raw.role : "assistant";
-    return {
+    const message = {
       id: cleanId(raw.id, "message", seen), role,
       content: str(raw.content, LIMITS.text),
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
-      status: ["complete", "error", "cancelled"].includes(raw.status) ? raw.status : "complete"
+      status: ["complete", "error", "cancelled"].includes(raw.status) ? raw.status : "complete",
+      attachments: (() => { const seenAttachments = new Set(); return arr(raw.attachments, LIMITS.attachmentsPerMessage).map((item) => normalizeAttachment(item, seenAttachments)).filter(Boolean); })()
+    };
+    const toolName = str(raw.name, 128).trim();
+    if (toolName) message.name = toolName;
+    const toolCallId = str(raw.toolCallId ?? raw.tool_call_id, 100).trim();
+    if (toolCallId) message.toolCallId = toolCallId;
+    const compaction = normalizeCompactionMeta(raw.compaction);
+    if (compaction) message.compaction = compaction;
+    return message;
+  }
+  function normalizeConversationFolder(raw, seen = new Set()) {
+    if (!raw || typeof raw !== "object") return null;
+    const name = str(raw.name, 80).trim();
+    if (!name) return null;
+    return {
+      id: cleanId(raw.id, "folder", seen), name,
+      createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
+      updatedAt: num(raw.updatedAt, Date.now(), 0, 4102444800000)
     };
   }
-  function normalizeConversation(raw, seen = new Set(), agentIds = new Set()) {
+  function normalizeConversation(raw, seen = new Set(), agentIds = new Set(), folderIds = new Set()) {
     if (!raw || typeof raw !== "object") return null;
     const messageIds = new Set();
+    const archived = bool(raw.archived);
     return {
       id: cleanId(raw.id, "conversation", seen),
       agentId: agentIds.has(raw.agentId) ? raw.agentId : "",
+      folderId: folderIds.has(raw.folderId) ? raw.folderId : "",
       title: str(raw.title, 200, "New conversation") || "New conversation",
+      pinned: bool(raw.pinned), archived,
+      archivedAt: archived ? num(raw.archivedAt, raw.updatedAt || Date.now(), 0, 4102444800000) : 0,
+      parentId: /^[A-Za-z0-9_-]{1,100}$/.test(raw.parentId || "") ? raw.parentId : "",
+      depth: Math.max(0, Math.min(4, Math.round(num(raw.depth ?? raw.childDepth, 0, 0, 4)))),
+      childDepth: Math.max(0, Math.min(4, Math.round(num(raw.childDepth ?? raw.depth, 0, 0, 4)))),
+      forkedAtMessageId: /^[A-Za-z0-9_-]{1,100}$/.test(raw.forkedAtMessageId || "") ? raw.forkedAtMessageId : "",
+      compaction: normalizeCompactionMeta(raw.compaction),
+      toolOutputs: normalizeToolOutputs(raw.toolOutputs),
       messages: (Array.isArray(raw.messages) ? raw.messages.slice(-LIMITS.messagesPerConversation) : []).map((m) => normalizeMessage(m, messageIds)).filter(Boolean),
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
       updatedAt: num(raw.updatedAt, Date.now(), 0, 4102444800000)
     };
+  }
+  function sortConversations(conversations) {
+    return [...(Array.isArray(conversations) ? conversations : [])].sort((a, b) =>
+      Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0) || String(a.title || "").localeCompare(String(b.title || "")));
+  }
+  function searchConversations(state, options = {}) {
+    const folders = Array.isArray(state && state.conversationFolders) ? state.conversationFolders : [];
+    const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+    const query = str(options.query, 200).trim().toLowerCase();
+    const selected = str(options.folderId, 100, "all") || "all";
+    const agentId = str(options.agentId, 100);
+    return sortConversations((Array.isArray(state && state.conversations) ? state.conversations : []).filter((conversation) => {
+      if (agentId && conversation.agentId !== agentId) return false;
+      if (selected === "archived") { if (!conversation.archived) return false; }
+      else if (conversation.archived) return false;
+      else if (selected === "unfiled" && conversation.folderId) return false;
+      else if (!["all", "unfiled", "archived"].includes(selected) && conversation.folderId !== selected) return false;
+      if (!query) return true;
+      const folderName = folderById.get(conversation.folderId)?.name || "";
+      const haystack = [conversation.title, folderName, ...(conversation.messages || []).map((message) => message.content)].join("\n").toLowerCase();
+      return query.split(/\s+/).every((word) => haystack.includes(word));
+    }));
+  }
+  function conversationFolderCounts(state, agentId = "") {
+    const counts = { all: 0, unfiled: 0, archived: 0, folders: {} };
+    for (const conversation of Array.isArray(state && state.conversations) ? state.conversations : []) {
+      if (agentId && conversation.agentId !== agentId) continue;
+      if (conversation.archived) { counts.archived++; continue; }
+      counts.all++;
+      if (conversation.folderId) counts.folders[conversation.folderId] = (counts.folders[conversation.folderId] || 0) + 1;
+      else counts.unfiled++;
+    }
+    return counts;
+  }
+
+  function conversationExportData(state, scope = "all", targetId = "") {
+    const allFolders = Array.isArray(state && state.conversationFolders) ? state.conversationFolders : [];
+    const allConversations = Array.isArray(state && state.conversations) ? state.conversations : [];
+    const agents = Array.isArray(state && state.agents) ? state.agents : [];
+    let conversations = allConversations;
+    if (scope === "single") conversations = allConversations.filter((item) => item.id === targetId);
+    if (scope === "folder") conversations = allConversations.filter((item) => item.folderId === targetId);
+    const folderIds = new Set(conversations.map((item) => item.folderId).filter(Boolean));
+    if (scope === "folder" && targetId) folderIds.add(targetId);
+    const folders = scope === "all" ? allFolders : allFolders.filter((folder) => folderIds.has(folder.id));
+    const agentById = new Map(agents.map((agent) => [agent.id, agent]));
+    return {
+      format: "agentforge-conversations", version: 1, exportedAt: new Date().toISOString(),
+      scope: ["single", "folder", "all"].includes(scope) ? scope : "all",
+      owner: "A.R.J", source: "AgentForge",
+      folders: folders.map((folder) => ({ id: folder.id, name: redactCodeSecrets(folder.name), createdAt: folder.createdAt, updatedAt: folder.updatedAt })),
+      conversations: conversations.map((conversation) => ({
+        id: conversation.id, title: redactCodeSecrets(conversation.title),
+        agentId: conversation.agentId, agentName: redactCodeSecrets(agentById.get(conversation.agentId)?.name || ""),
+        folderId: conversation.folderId || "", pinned: Boolean(conversation.pinned), archived: Boolean(conversation.archived),
+        archivedAt: conversation.archivedAt || 0, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt,
+        messages: (conversation.messages || []).map((message) => ({
+          id: message.id, role: message.role, content: redactCodeSecrets(message.content),
+          createdAt: message.createdAt, status: message.status || "complete",
+          attachments: (message.attachments || []).map((attachment) => ({
+            id: attachment.id, name: attachment.name, mime: attachment.mime, kind: attachment.kind, size: attachment.size,
+            extractedText: redactCodeSecrets(attachment.extractedText || ""), width: attachment.width || 0, height: attachment.height || 0,
+            pageCount: attachment.pageCount || 0, entryCount: attachment.entryCount || 0,
+            warnings: attachment.warnings || [], createdAt: attachment.createdAt
+          }))
+        }))
+      }))
+    };
+  }
+  function conversationsToMarkdown(data) {
+    const folderById = new Map((data.folders || []).map((folder) => [folder.id, folder.name]));
+    const lines = ["# AgentForge conversations", "", `Exported: ${data.exportedAt || new Date().toISOString()}`, `Scope: ${data.scope || "all"}`, "Owner: A.R.J", ""];
+    for (const conversation of data.conversations || []) {
+      lines.push(`## Conversation: ${String(conversation.title || "Untitled").replace(/\s+/g, " ")}`, "");
+      lines.push(`- Agent: ${conversation.agentName || conversation.agentId || "Unknown"}`);
+      lines.push(`- Folder: ${folderById.get(conversation.folderId) || "Unfiled"}`);
+      lines.push(`- Pinned: ${conversation.pinned ? "yes" : "no"}`);
+      lines.push(`- Archived: ${conversation.archived ? "yes" : "no"}`, "");
+      for (const message of conversation.messages || []) {
+        lines.push(`### ${message.role}`, "", String(message.content || ""), "");
+        for (const attachment of message.attachments || []) {
+          lines.push(`Attachment: ${attachment.name} (${attachment.kind}, ${attachment.size || 0} bytes)`, "");
+          if (attachment.extractedText) lines.push("```text", attachment.extractedText, "```", "");
+        }
+      }
+    }
+    return redactCodeSecrets(lines.join("\n"));
+  }
+  function hasPrototypeKey(value, depth = 0) {
+    if (!value || typeof value !== "object" || depth > 12) return false;
+    if (Array.isArray(value)) return value.some((item) => hasPrototypeKey(item, depth + 1));
+    return Object.keys(value).some((key) => ["__proto__", "prototype", "constructor"].includes(key) || hasPrototypeKey(value[key], depth + 1));
+  }
+  function parseConversationImport(text, filename = "") {
+    const raw = String(text || "");
+    if (!raw.trim()) throw new Error("Import file is empty.");
+    if (raw.length > 10000000) throw new Error("Import file is larger than 10 MB.");
+    if (raw.includes("\u0000")) throw new Error("Import file contains binary data.");
+    let data;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{") || /\.json$/i.test(filename)) {
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { throw new Error("JSON import is not valid JSON."); }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("JSON import must be an object.");
+      if (hasPrototypeKey(parsed)) throw new Error("Import contains unsafe object keys.");
+      if (parsed.format !== "agentforge-conversations") throw new Error("JSON is not an AgentForge conversations export.");
+      if (Number(parsed.version) !== 1) throw new Error("Unsupported conversations export version.");
+      if (!Array.isArray(parsed.conversations)) throw new Error("Import has no conversations array.");
+      if (parsed.folders !== undefined && !Array.isArray(parsed.folders)) throw new Error("Import folders must be an array.");
+      if (parsed.conversations.length > LIMITS.conversations) throw new Error(`Import has more than ${LIMITS.conversations} conversations.`);
+      if ((parsed.folders || []).length > LIMITS.conversationFolders) throw new Error(`Import has more than ${LIMITS.conversationFolders} folders.`);
+      data = parsed;
+    } else {
+      data = parseConversationsMarkdown(raw);
+    }
+    const folderSeen = new Set();
+    const folders = [];
+    const folderNames = new Set();
+    for (const rawFolder of arr(data.folders, LIMITS.conversationFolders)) {
+      const folder = normalizeConversationFolder(rawFolder, folderSeen);
+      if (!folder) continue;
+      folder.name = redactCodeSecrets(folder.name);
+      const key = folder.name.toLowerCase();
+      if (folderNames.has(key)) continue;
+      folderNames.add(key);
+      folders.push(folder);
+    }
+    const folderSet = new Set(folders.map((folder) => folder.id));
+    const conversationSeen = new Set();
+    const conversations = [];
+    for (const rawConversation of arr(data.conversations, LIMITS.conversations)) {
+      if (!rawConversation || typeof rawConversation !== "object") continue;
+      if (Array.isArray(rawConversation.messages) && rawConversation.messages.length > LIMITS.messagesPerConversation) {
+        throw new Error(`A conversation has more than ${LIMITS.messagesPerConversation} messages.`);
+      }
+      const conversation = normalizeConversation(rawConversation, conversationSeen, new Set(), folderSet);
+      if (!conversation) continue;
+      conversation.agentId = str(rawConversation.agentId, 100);
+      conversation.agentName = redactCodeSecrets(str(rawConversation.agentName, 120));
+      conversation.title = redactCodeSecrets(conversation.title);
+      conversation.messages = conversation.messages.map((message) => ({ ...message, content: redactCodeSecrets(message.content) }));
+      conversations.push(conversation);
+    }
+    if (!conversations.length && !folders.length) throw new Error("Import contains no usable conversations or folders.");
+    return {
+      format: "agentforge-conversations", version: 1, scope: ["single", "folder", "all"].includes(data.scope) ? data.scope : "all",
+      folders, conversations,
+      preview: {
+        folders: folders.length, conversations: conversations.length,
+        messages: conversations.reduce((sum, item) => sum + item.messages.length, 0),
+        pinned: conversations.filter((item) => item.pinned).length,
+        archived: conversations.filter((item) => item.archived).length,
+        titles: conversations.slice(0, 8).map((item) => item.title),
+        folderNames: folders.slice(0, 8).map((item) => item.name)
+      }
+    };
+  }
+  function parseConversationsMarkdown(raw) {
+    const lines = String(raw || "").split(/\r?\n/);
+    const foldersByName = new Map();
+    const conversations = [];
+    let current = null;
+    let currentMessage = null;
+    const flushMessage = () => {
+      if (current && currentMessage) current.messages.push(currentMessage);
+      currentMessage = null;
+    };
+    const flushConversation = () => { flushMessage(); if (current) conversations.push(current); current = null; };
+    for (const line of lines) {
+      const conversationMatch = line.match(/^## Conversation:\s*(.+)$/);
+      const roleMatch = line.match(/^###\s+(user|assistant|system|tool)\s*$/i);
+      if (conversationMatch) {
+        if (current && current.title === "AgentForge conversations" && !current.messages.length) current = null;
+        else flushConversation();
+        current = { id: id("conversation"), title: conversationMatch[1].trim().slice(0, 200), agentName: "", folderId: "", pinned: false, archived: false, messages: [], createdAt: Date.now(), updatedAt: Date.now() };
+        continue;
+      }
+      if (!current && line.startsWith("# ")) {
+        current = { id: id("conversation"), title: line.slice(2).trim().slice(0, 200) || "Imported conversation", agentName: "", folderId: "", pinned: false, archived: false, messages: [], createdAt: Date.now(), updatedAt: Date.now() };
+        continue;
+      }
+      if (!current) continue;
+      if (roleMatch) {
+        flushMessage();
+        currentMessage = { id: id("message"), role: roleMatch[1].toLowerCase(), content: "", createdAt: Date.now(), status: "complete" };
+        continue;
+      }
+      const meta = line.match(/^-\s+(Agent|Folder|Pinned|Archived):\s*(.*)$/i);
+      if (meta && !currentMessage) {
+        const key = meta[1].toLowerCase(); const value = meta[2].trim();
+        if (key === "agent") current.agentName = value.slice(0, 120);
+        if (key === "pinned") current.pinned = /^yes|true$/i.test(value);
+        if (key === "archived") current.archived = /^yes|true$/i.test(value);
+        if (key === "folder" && value && value.toLowerCase() !== "unfiled") {
+          if (!foldersByName.has(value.toLowerCase())) foldersByName.set(value.toLowerCase(), { id: id("folder"), name: value.slice(0, 80), createdAt: Date.now(), updatedAt: Date.now() });
+          current.folderId = foldersByName.get(value.toLowerCase()).id;
+        }
+        continue;
+      }
+      if (currentMessage) currentMessage.content += `${line}\n`;
+      else if (line.trim()) {
+        currentMessage = { id: id("message"), role: "user", content: `${line}\n`, createdAt: Date.now(), status: "complete" };
+      }
+      if (conversations.length > LIMITS.conversations) throw new Error(`Import has more than ${LIMITS.conversations} conversations.`);
+    }
+    flushConversation();
+    for (const conversation of conversations) {
+      conversation.messages = conversation.messages.map((message) => ({ ...message, content: message.content.trim() })).filter((message) => message.content);
+    }
+    return { scope: conversations.length === 1 ? "single" : "all", folders: [...foldersByName.values()], conversations };
+  }
+  function conversationFingerprint(conversation) {
+    return `${String(conversation.title || "").toLowerCase()}\u0000${(conversation.messages || []).map((message) => `${message.role}:${message.content}`).join("\u0000")}`;
+  }
+  function applyConversationImport(state, parsed, mode = "merge") {
+    if (!state || !parsed || !Array.isArray(parsed.conversations)) throw new Error("Invalid conversation import.");
+    const snapshot = JSON.parse(JSON.stringify({
+      conversationFolders: state.conversationFolders || [], conversations: state.conversations || [],
+      selectedConversationFolderId: state.settings?.selectedConversationFolderId || "all",
+      activeConversationId: state.settings?.activeConversationId || ""
+    }));
+    const agents = Array.isArray(state.agents) ? state.agents : [];
+    const resolveAgent = (conversation) => {
+      if (agents.some((agent) => agent.id === conversation.agentId)) return conversation.agentId;
+      const byName = agents.find((agent) => agent.name.toLowerCase() === String(conversation.agentName || "").toLowerCase());
+      return byName ? byName.id : (agents[0]?.id || "");
+    };
+    let importedFolders = 0, importedConversations = 0, skippedDuplicates = 0, skippedCapacity = 0;
+    if (mode === "replace") {
+      if (parsed.conversations.length > LIMITS.conversations || parsed.folders.length > LIMITS.conversationFolders) throw new Error("Import exceeds conversation limits.");
+      state.conversationFolders = parsed.folders.map((folder) => ({ ...folder }));
+      state.conversations = parsed.conversations.map((conversation) => {
+        const { agentName, ...rest } = conversation;
+        return { ...rest, agentId: resolveAgent(conversation), messages: conversation.messages.map((message) => ({ ...message })) };
+      });
+      importedFolders = state.conversationFolders.length;
+      importedConversations = state.conversations.length;
+      if (state.settings) {
+        state.settings.selectedConversationFolderId = "all";
+        state.settings.activeConversationId = state.conversations[0]?.id || "";
+        if (state.conversations[0]) state.settings.activeAgentId = state.conversations[0].agentId;
+      }
+    } else {
+      const folderIdMap = new Map();
+      for (const folder of parsed.folders) {
+        const existing = state.conversationFolders.find((item) => item.name.toLowerCase() === folder.name.toLowerCase());
+        if (existing) { folderIdMap.set(folder.id, existing.id); continue; }
+        if (state.conversationFolders.length >= LIMITS.conversationFolders) { skippedCapacity++; continue; }
+        let next = { ...folder };
+        if (state.conversationFolders.some((item) => item.id === next.id)) next.id = id("folder");
+        state.conversationFolders.push(next);
+        folderIdMap.set(folder.id, next.id);
+        importedFolders++;
+      }
+      const fingerprints = new Set(state.conversations.map(conversationFingerprint));
+      const existingIds = new Set(state.conversations.map((item) => item.id));
+      for (const conversation of parsed.conversations) {
+        const fingerprint = conversationFingerprint(conversation);
+        if (fingerprints.has(fingerprint)) { skippedDuplicates++; continue; }
+        if (state.conversations.length >= LIMITS.conversations) { skippedCapacity++; continue; }
+        const { agentName, ...rest } = conversation;
+        const next = {
+          ...rest, id: existingIds.has(conversation.id) ? id("conversation") : conversation.id,
+          agentId: resolveAgent(conversation),
+          folderId: folderIdMap.get(conversation.folderId) || "",
+          messages: conversation.messages.map((message) => ({ ...message }))
+        };
+        state.conversations.unshift(next);
+        existingIds.add(next.id);
+        fingerprints.add(fingerprint);
+        importedConversations++;
+      }
+      state.conversations = sortConversations(state.conversations);
+    }
+    return { mode: mode === "replace" ? "replace" : "merge", importedFolders, importedConversations, skippedDuplicates, skippedCapacity, snapshot };
+  }
+  function undoConversationImport(state, snapshot) {
+    if (!state || !snapshot || !Array.isArray(snapshot.conversations) || !Array.isArray(snapshot.conversationFolders)) return false;
+    state.conversationFolders = JSON.parse(JSON.stringify(snapshot.conversationFolders));
+    state.conversations = JSON.parse(JSON.stringify(snapshot.conversations));
+    if (state.settings) {
+      state.settings.selectedConversationFolderId = snapshot.selectedConversationFolderId || "all";
+      state.settings.activeConversationId = snapshot.activeConversationId || "";
+    }
+    return true;
   }
   function normalizeMemory(raw, seen = new Set()) {
     if (!raw || typeof raw !== "object") return null;
@@ -239,6 +813,7 @@
   function mediaCapabilities(provider) {
     if (!provider || provider.type === "demo") return { image: "demo", video: "demo", audio: "demo", content: "demo" };
     if (provider.type === "ollama") return { image: "unsupported", video: "unsupported", audio: "unsupported", content: "supported" };
+    if (["anthropic-messages", "cohere-chat", "bedrock-converse"].includes(provider.adapter)) return { image: "unsupported", video: "unsupported", audio: "unsupported", content: "supported" };
     return {
       image: provider.imageModel ? "supported" : "unsupported",
       video: provider.videoModel ? "supported" : "setup-required",
@@ -262,9 +837,11 @@
     if (!raw || typeof raw !== "object") return null;
     const body = str(raw.body, 50000).trim();
     if (!body) return null;
+    const title = str(raw.title, 200, "Untitled prompt") || "Untitled prompt";
     return {
       id: cleanId(raw.id, "prompt", seen),
-      title: str(raw.title, 200, "Untitled prompt") || "Untitled prompt",
+      title,
+      slug: promptSlug(raw.slug ?? raw.command, title),
       body,
       category: str(raw.category, 80, "General") || "General",
       tags: arr(raw.tags, 20).map((tag) => str(tag, 60).trim()).filter(Boolean),
@@ -305,7 +882,7 @@
     const raw = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.prompts) ? parsed.prompts : null;
     if (!raw) throw new Error("Prompt import file does not contain a prompt list.");
     const seen = new Set();
-    return arr(raw, 5000).map((prompt) => normalizePrompt({ ...prompt, id: undefined }, seen)).filter(Boolean).slice(0, LIMITS.prompts);
+    return dedupePromptSlugs(arr(raw, 5000).map((prompt) => normalizePrompt({ ...prompt, id: undefined }, seen)).filter(Boolean).slice(0, LIMITS.prompts));
   }
 
   /* Code Studio: dependency-free, bounded, and safe for untrusted projects. */
@@ -385,6 +962,12 @@
       files, openFileIds: openFileIds.length ? openFileIds : (files[0] ? [files[0].id] : []),
       activeFileId: fileIds.has(raw.activeFileId) ? raw.activeFileId : (openFileIds[0] || (files[0] && files[0].id) || ""),
       checkpoints,
+      config: {
+        permissions: normalizePermissionRules(raw.config && typeof raw.config === "object" ? raw.config.permissions : raw.permissions),
+        workspaceRoots: normalizeWorkspaceRoots(raw.config && typeof raw.config === "object" ? raw.config.workspaceRoots : raw.workspaceRoots),
+        permissionMode: ["plan", "ask", "auto", "full"].includes(raw.config && raw.config.permissionMode) ? raw.config.permissionMode : "",
+        intensity: ["eco", "balanced", "deep", "max"].includes(raw.config && raw.config.intensity) ? raw.config.intensity : ""
+      },
       log: (() => { const logSeen = new Set(); return arr(raw.log, LIMITS.codeLog).map((entry) => entry && typeof entry === "object" ? {
         id: cleanId(entry.id, "code-log", logSeen), kind: str(entry.kind, 40, "info"),
         message: str(entry.message, 20000), createdAt: num(entry.createdAt, Date.now(), 0, 4102444800000)
@@ -519,15 +1102,16 @@
     return { language: largest[1] || "text", content: largest[2].replace(/\n$/, "").slice(0, LIMITS.codeFileChars) };
   }
   function redactCodeSecrets(text) {
-    const keyName = "[\\w-]*(?:api[_-]?key|apikey|access[_-]?token|accesstoken|auth[_-]?token|refresh[_-]?token|client[_-]?secret|clientsecret|private[_-]?key|password|passwd|secret|credential)";
+    const keyName = "[\\w-]{0,40}(?:api[_-]?key|apikey|access[_-]?token|accesstoken|auth[_-]?token|refresh[_-]?token|client[_-]?secret|clientsecret|private[_-]?key|password|passwd|secret|credential|token)";
     return String(text || "")
-      .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[redacted-secret]")
+      .replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[redacted-secret]")
       .replace(/\b(sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|dop_v1_[A-Za-z0-9]{32,})\b/g, "[redacted-secret]")
       .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted-secret]")
       .replace(/(Authorization\s*[:=]\s*(?:Bearer|Basic|Token)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redacted-secret]")
       .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "Bearer [redacted-secret]")
       .replace(/((?:x-api-key|api-key|cookie|set-cookie)\s*[:=]\s*)[^\s"',;}\]]{6,}/gi, "$1[redacted-secret]")
-      .replace(/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+(@)/gi, "$1[redacted-secret]$2")
+      .replace(/([a-z][a-z0-9+.-]{0,31}:\/\/[^:\s/@]+:).+(@[^@\s/]+(?:\/|\s|$))/gi, "$1[redacted-secret]$2")
+      .replace(/([?&](?:api[_-]?key|access[_-]?token|password|secret)=)[^&\s]+/gi, "$1[redacted-secret]")
       .replace(new RegExp(`(["']?${keyName}["']?\\s*[:=]\\s*)["'][^"']+["']`, "gi"), "$1\"[redacted-secret]\"")
       .replace(new RegExp(`(["']?${keyName}["']?\\s*[:=]\\s*)[^\\s"',;}\\]]{6,}`, "gi"), "$1[redacted-secret]");
   }
@@ -558,7 +1142,10 @@
       [/:\(\)\s*\{.*\|.*&.*\}\s*;\s*:/, "Fork bomb pattern."],
       [/\bgit\s+(push|reset\s+--hard|clean\s+-f)/i, "Can publish or discard repository work."],
       [/\b(npm|pnpm|yarn|pip|gem|cargo)\s+(install|add)\b/i, "Installs third-party code."],
-      [/\b(deploy|publish|release)\b/i, "May publish or deploy software."]
+      [/\b(deploy|publish|release)\b/i, "May publish or deploy software."],
+      [/\b(rm\s+-[a-z]*[rf]|unlink\b|mv\s+\S+\s+\/dev\/null|chmod\s+(-R\s+)?[0-7]{3,4}|chown\b|mount\b|umount\b|iptables\b|ufw\b|systemctl\s+(stop|disable|mask)|service\s+\S+\s+stop)/i, "Changes files, permissions, mounts, firewall, or services."],
+      [/\b(env|printenv|cat\s+.*\.env|cat\s+.*id_rsa|security\s+find-generic-password|keychain)\b/i, "May expose secrets or environment values."],
+      [/\b(ssh|scp|rsync|nc|netcat|socat)\b/i, "Opens a network or remote-access channel."]
     ];
     const reasons = rules.filter(([pattern]) => pattern.test(text)).map(([, reason]) => reason);
     return { level: reasons.length ? (reasons.some((r) => /Destructive|remote code/.test(r)) ? "critical" : "high") : "normal", reasons };
@@ -617,7 +1204,7 @@
     const clean = normalizeCodeProject(project);
     if (!clean) throw new Error("Project is invalid.");
     return { app: "AgentForge", type: "code-project", version: 1, exportedAt: new Date().toISOString(),
-      project: { ...clean, checkpoints: [], log: [], files: clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: redactCodeSecrets(f.draft) })) } };
+      project: { ...clean, checkpoints: [], log: [], config: { permissions: clean.config.permissions, workspaceRoots: [] }, files: clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: redactCodeSecrets(f.draft) })) } };
   }
   function parseCodeProjectImport(text) {
     if (typeof text !== "string" || text.length > LIMITS.importBytes) throw new Error("Project import is too large.");
@@ -626,6 +1213,7 @@
     const project = normalizeCodeProject(raw);
     if (!project || !project.files.length) throw new Error("Project import contains no supported text files.");
     project.id = id("code-project"); project.source = "import";
+    project.config = { permissions: [], workspaceRoots: [] };
     for (const file of project.files) { file.id = id("code-file"); file.draft = file.content; }
     project.openFileIds = project.files[0] ? [project.files[0].id] : [];
     project.activeFileId = project.openFileIds[0] || "";
@@ -819,6 +1407,132 @@
     return result;
   }
 
+
+  const COMPANION_SCOPES = Object.freeze([
+    { id: "status", label: "View desktop status" },
+    { id: "agents", label: "View agents" },
+    { id: "tasks", label: "View and create tasks" },
+    { id: "approvals", label: "Approve or decline requests" },
+    { id: "files", label: "Send files and photos to desktop" }
+  ]);
+  function normalizeCompanion(raw) {
+    const source = raw && typeof raw === "object" ? raw : {};
+    const scopes = arr(source.scopes, 10).map((item) => str(item, 40)).filter((item) => COMPANION_SCOPES.some((scope) => scope.id === item));
+    const status = ["not-paired", "pairing-code-ready", "waiting-approval", "paired", "paused", "revoked", "unreachable"].includes(source.status) ? source.status : "not-paired";
+    return {
+      deviceRole: ["auto", "desktop", "companion"].includes(source.deviceRole) ? source.deviceRole : "auto",
+      desktopName: str(source.desktopName, 80, "AgentForge Desktop") || "AgentForge Desktop",
+      deviceName: str(source.deviceName, 80, "Phone companion") || "Phone companion",
+      bridgeUrl: validHttpUrl(source.bridgeUrl) ? str(source.bridgeUrl, 500).replace(/\/$/, "") : "",
+      bridgeHostMode: source.bridgeHostMode === "lan" ? "lan" : "localhost",
+      status, scopes: scopes.length ? [...new Set(scopes)] : ["status", "agents", "tasks", "approvals", "files"],
+      pairingRequestId: str(source.pairingRequestId, 100),
+      pairedAt: num(source.pairedAt, 0, 0, 4102444800000),
+      lastSeenAt: num(source.lastSeenAt, 0, 0, 4102444800000),
+      pairingExpiresAt: num(source.pairingExpiresAt, 0, 0, 4102444800000),
+      token: str(source.token, 500),
+      requests: arr(source.requests, 50).map((item) => item && typeof item === "object" ? {
+        id: str(item.id, 100), deviceName: str(item.deviceName, 80, "Phone companion"),
+        scopes: arr(item.scopes, 10).map((scope) => str(scope, 40)).filter((scope) => COMPANION_SCOPES.some((entry) => entry.id === scope)),
+        status: ["pending", "approved", "declined", "revoked", "paused"].includes(item.status) ? item.status : "pending",
+        createdAt: num(item.createdAt, Date.now(), 0, 4102444800000),
+        expiresAt: num(item.expiresAt, 0, 0, 4102444800000),
+        lastSeenAt: num(item.lastSeenAt, 0, 0, 4102444800000)
+      } : null).filter((item) => item && item.id),
+      approvals: arr(source.approvals, 100).map((item) => item && typeof item === "object" ? {
+        id: str(item.id, 100), title: str(item.title, 200, "Approval request"), detail: str(item.detail, 2000),
+        scope: str(item.scope, 40, "approvals"), status: ["pending", "approved", "declined"].includes(item.status) ? item.status : "pending",
+        source: str(item.source, 80, "Desktop"), createdAt: num(item.createdAt, Date.now(), 0, 4102444800000)
+      } : null).filter((item) => item && item.id),
+      remoteStatus: source.remoteStatus && typeof source.remoteStatus === "object" ? {
+        desktopName: str(source.remoteStatus.desktopName, 80), version: str(source.remoteStatus.version, 40),
+        agents: arr(source.remoteStatus.agents, 100).map((item) => ({ id: str(item && item.id, 100), name: str(item && item.name, 120), role: str(item && item.role, 200) })).filter((item) => item.name),
+        tasks: arr(source.remoteStatus.tasks, 100).map((item) => ({ id: str(item && item.id, 100), title: str(item && item.title, 240), status: str(item && item.status, 40) })).filter((item) => item.title),
+        approvals: arr(source.remoteStatus.approvals, 100).map((item) => ({ id: str(item && item.id, 100), title: str(item && item.title, 200), detail: str(item && item.detail, 1000), status: str(item && item.status, 40, "pending") })).filter((item) => item.id),
+        updatedAt: num(source.remoteStatus.updatedAt, 0, 0, 4102444800000)
+      } : null
+    };
+  }
+  function companionStatusLabel(status) {
+    return {
+      "not-paired": "Not paired", "pairing-code-ready": "Pairing code ready", "waiting-approval": "Waiting for desktop approval",
+      paired: "Paired", paused: "Paused", revoked: "Revoked", unreachable: "Desktop bridge unreachable"
+    }[status] || "Not paired";
+  }
+  function normalizeQuotaSnapshot(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const clean = {
+      providerId: str(raw.providerId, 100), providerName: str(raw.providerName, 120), model: str(raw.model, 200),
+      source: ["provider-headers", "provider-api", "user-limit", "local-ledger", "unknown"].includes(raw.source) ? raw.source : "unknown",
+      requestLimit: Math.round(num(raw.requestLimit, 0, 0, 1e12)), requestRemaining: Math.round(num(raw.requestRemaining, 0, 0, 1e12)),
+      tokenLimit: Math.round(num(raw.tokenLimit, 0, 0, 1e12)), tokenRemaining: Math.round(num(raw.tokenRemaining, 0, 0, 1e12)),
+      resetAt: num(raw.resetAt, 0, 0, 4102444800000), retryAfterSeconds: Math.round(num(raw.retryAfterSeconds, 0, 0, 1e9)),
+      updatedAt: num(raw.updatedAt, Date.now(), 0, 4102444800000)
+    };
+    return clean.providerId || clean.providerName ? clean : null;
+  }
+  function quotaFromHeaders(provider, headers, now = Date.now()) {
+    const get = (name) => {
+      if (!headers) return "";
+      if (typeof headers.get === "function") return headers.get(name) || "";
+      return headers[name] || headers[name.toLowerCase()] || "";
+    };
+    const number = (...names) => {
+      for (const name of names) {
+        const value = Number(String(get(name)).replace(/[^0-9.]/g, ""));
+        if (Number.isFinite(value) && value > 0) return Math.round(value);
+      }
+      return 0;
+    };
+    const resetRaw = ["x-ratelimit-reset-requests", "x-ratelimit-reset-tokens", "anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset", "x-ratelimit-reset"]
+      .map((name) => get(name)).find(Boolean) || "";
+    let resetAt = 0;
+    if (resetRaw) {
+      const parsed = Date.parse(resetRaw);
+      if (Number.isFinite(parsed)) resetAt = parsed;
+      else {
+        const seconds = Number(String(resetRaw).replace(/[^0-9.]/g, ""));
+        if (seconds > 0) resetAt = seconds > 1e12 ? seconds : seconds > 1e9 ? seconds * 1000 : now + seconds * 1000;
+      }
+    }
+    const snapshot = normalizeQuotaSnapshot({
+      providerId: provider && provider.id, providerName: provider && provider.name, model: provider && provider.model,
+      source: "provider-headers",
+      requestLimit: number("x-ratelimit-limit-requests", "anthropic-ratelimit-requests-limit", "x-ratelimit-limit"),
+      requestRemaining: number("x-ratelimit-remaining-requests", "anthropic-ratelimit-requests-remaining", "x-ratelimit-remaining"),
+      tokenLimit: number("x-ratelimit-limit-tokens", "anthropic-ratelimit-tokens-limit"),
+      tokenRemaining: number("x-ratelimit-remaining-tokens", "anthropic-ratelimit-tokens-remaining"),
+      resetAt, retryAfterSeconds: number("retry-after"), updatedAt: now
+    });
+    return snapshot && (snapshot.requestLimit || snapshot.requestRemaining || snapshot.tokenLimit || snapshot.tokenRemaining || snapshot.resetAt || snapshot.retryAfterSeconds) ? snapshot : null;
+  }
+  function usageBarModel(used, limit, source = "local-ledger") {
+    const cleanUsed = Math.max(0, Number(used) || 0);
+    const cleanLimit = Math.max(0, Number(limit) || 0);
+    const percent = cleanLimit ? Math.min(100, cleanUsed / cleanLimit * 100) : 0;
+    return {
+      used: Math.round(cleanUsed), limit: Math.round(cleanLimit), remaining: cleanLimit ? Math.max(0, Math.round(cleanLimit - cleanUsed)) : null,
+      percent, level: !cleanLimit ? "unknown" : percent >= 95 ? "critical" : percent >= 85 ? "warning" : percent >= 70 ? "notice" : "ok",
+      source: cleanLimit ? source : "unknown"
+    };
+  }
+  function contextUsageModel(messages, tools, provider, intensity = "balanced") {
+    const cleanProvider = normalizeProvider(provider);
+    const plan = reasoningPlan(cleanProvider, intensity);
+    const outputReserve = Math.min(cleanProvider.maxOutputTokens, plan.maxTokensCap);
+    const budgeted = applyInputTokenBudget(messages, tools, cleanProvider.contextTokens);
+    const used = budgeted.estimatedInputTokens;
+    const limit = cleanProvider.contextTokens;
+    const remaining = Math.max(0, limit - used - outputReserve);
+    const percent = Math.min(100, (used + outputReserve) / Math.max(1, limit) * 100);
+    return {
+      used, inputLimit: limit, outputReserve, remaining, percent,
+      usedPercent: Math.min(100, used / Math.max(1, limit) * 100),
+      reservePercent: Math.min(100, outputReserve / Math.max(1, limit) * 100),
+      level: percent >= 95 ? "critical" : percent >= 85 ? "warning" : percent >= 70 ? "notice" : "ok",
+      truncated: budgeted.truncated, warning: budgeted.warning, source: "local-estimate"
+    };
+  }
   function defaultState() {
     const provider = normalizeProvider({ id: "provider-demo", name: "Demo / Connection Test", type: "demo", model: "demo" });
     const agents = [
@@ -829,9 +1543,9 @@
     ].map((a) => normalizeAgent(a, new Set(), new Set([provider.id])));
     return {
       version: 1, providers: [provider], agents,
-      conversations: [], memories: [], documents: [], tasks: [], workflows: [], mcpServers: [], mediaJobs: [], mediaAssets: [], prompts: [], promptHistory: [], codeProjects: [codeProjectTemplate("web")], codeSnippets: [],
-      activity: [], support: defaultSupport(), settings: { activeAgentId: agents[0].id, activeConversationId: "", theme: "dark", motion: "system", requireToolApproval: true, activeCodeProjectId: "", codeWrap: false, codeFontSize: 14, codeTabSize: 2 },
-      usage: { requests: 0, estimatedTokens: 0, toolCalls: 0 }
+      conversations: [], conversationFolders: [], memories: [], documents: [], tasks: [], workflows: [], mcpServers: [], mediaJobs: [], mediaAssets: [], prompts: [], promptHistory: [], codeProjects: [codeProjectTemplate("web")], codeSnippets: [],
+      activity: [], companion: normalizeCompanion({}), quotaSnapshots: [], skills: emptySkillsState(), support: defaultSupport(), settings: { activeAgentId: agents[0].id, activeConversationId: "", selectedConversationFolderId: "all", theme: "main", motion: "system", composerColor: "red", requireToolApproval: true, workIntensity: "balanced", permissionMode: "ask", permissionRules: [], workspaceRoots: [], childAgentMaxDepth: 1, activeCodeProjectId: "", codeWrap: false, codeFontSize: 14, codeTabSize: 2 },
+      usage: { requests: 0, estimatedTokens: 0, toolCalls: 0 }, usageEvents: []
     };
   }
   function normalizeState(raw) {
@@ -846,12 +1560,28 @@
     if (!agents.length) agents = fallback.agents;
     for (const agent of agents) if (!providerSet.has(agent.providerId)) agent.providerId = providers[0].id;
     const agentSet = new Set(agents.map((a) => a.id));
+    const folderSeen = new Set();
+    const conversationFolders = [];
+    const folderNames = new Set();
+    for (const rawFolder of arr(raw.conversationFolders, LIMITS.conversationFolders)) {
+      const folder = normalizeConversationFolder(rawFolder, folderSeen);
+      if (!folder) continue;
+      const key = folder.name.toLowerCase();
+      if (folderNames.has(key)) {
+        let suffix = 2;
+        while (folderNames.has(`${key} ${suffix}`)) suffix++;
+        folder.name = `${folder.name} ${suffix}`.slice(0, 80);
+      }
+      folderNames.add(folder.name.toLowerCase());
+      conversationFolders.push(folder);
+    }
+    const folderSet = new Set(conversationFolders.map((folder) => folder.id));
     const conversationSeen = new Set();
-    const conversations = arr(raw.conversations, LIMITS.conversations).map((c) => normalizeConversation(c, conversationSeen, agentSet)).filter(Boolean);
+    const conversations = arr(raw.conversations, LIMITS.conversations).map((c) => normalizeConversation(c, conversationSeen, agentSet, folderSet)).filter(Boolean);
     for (const c of conversations) if (!agentSet.has(c.agentId)) c.agentId = agents[0].id;
     const settings = raw.settings && typeof raw.settings === "object" ? raw.settings : {};
     return {
-      version: 1, providers, agents, conversations,
+      version: 1, providers, agents, conversations, conversationFolders,
       memories: (() => { const s = new Set(); return arr(raw.memories, LIMITS.memories).map((m) => normalizeMemory(m, s)).filter(Boolean); })(),
       documents: (() => { const s = new Set(); return arr(raw.documents, LIMITS.documents).map((d) => normalizeDocument(d, s)).filter(Boolean); })(),
       tasks: (() => { const s = new Set(); return arr(raw.tasks, LIMITS.tasks).map((t) => normalizeTask(t, s)).filter(Boolean); })(),
@@ -859,7 +1589,7 @@
       mcpServers: (() => { const s = new Set(); return arr(raw.mcpServers, LIMITS.mcpServers).map((server) => normalizeMcpServer(server, s)).filter(Boolean); })(),
       mediaJobs: (() => { const s = new Set(); return arr(raw.mediaJobs, 5000).map((j) => normalizeMediaJob(j, s)).filter(Boolean).slice(0, LIMITS.mediaJobs); })(),
       mediaAssets: (() => { const s = new Set(); return arr(raw.mediaAssets, 5000).map((a) => normalizeMediaAsset(a, s)).filter(Boolean).slice(0, LIMITS.mediaAssets); })(),
-      prompts: (() => { const s = new Set(); return arr(raw.prompts, 5000).map((prompt) => normalizePrompt(prompt, s)).filter(Boolean).slice(0, LIMITS.prompts); })(),
+      prompts: (() => { const s = new Set(); return dedupePromptSlugs(arr(raw.prompts, 5000).map((prompt) => normalizePrompt(prompt, s)).filter(Boolean).slice(0, LIMITS.prompts)); })(),
       promptHistory: (() => { const s = new Set(); return arr(raw.promptHistory, LIMITS.promptHistory).map((item) => item && typeof item === "object" ? { id: cleanId(item.id, "prompt-use", s), promptId: str(item.promptId, 100), title: str(item.title, 200), target: str(item.target, 40), createdAt: num(item.createdAt, Date.now(), 0, 4102444800000) } : null).filter(Boolean); })(),
       codeProjects: (() => { const seenProjects = new Set(); const projects = arr(raw.codeProjects, 100).map((p) => normalizeCodeProject(p, seenProjects)).filter(Boolean).slice(0, LIMITS.codeProjects); return projects.length ? projects : fallback.codeProjects; })(),
       codeSnippets: (() => { const s = new Set(); return arr(raw.codeSnippets, 2000).map((snippet) => normalizeCodeSnippet(snippet, s)).filter(Boolean).slice(0, LIMITS.codeSnippets); })(),
@@ -867,28 +1597,56 @@
         id: cleanId(a.id, "activity", s), type: str(a.type, 60, "info"),
         message: str(a.message, 1000), createdAt: num(a.createdAt, Date.now(), 0, 4102444800000)
       } : null).filter(Boolean); })(),
+      companion: normalizeCompanion(raw.companion),
+      quotaSnapshots: arr(raw.quotaSnapshots, 100).map(normalizeQuotaSnapshot).filter(Boolean),
+      skills: normalizeSkillsState(raw.skills),
       support: normalizeSupport(raw.support),
       settings: {
         activeAgentId: agentSet.has(settings.activeAgentId) ? settings.activeAgentId : agents[0].id,
         activeConversationId: conversations.some((c) => c.id === settings.activeConversationId) ? settings.activeConversationId : "",
-        theme: settings.theme === "light" ? "light" : "dark",
+        selectedConversationFolderId: ["all", "unfiled", "archived"].includes(settings.selectedConversationFolderId) || folderSet.has(settings.selectedConversationFolderId) ? settings.selectedConversationFolderId : "all",
+        theme: settings.theme === "dark" ? "main" : ["main", "auto", "light", "night"].includes(settings.theme) ? settings.theme : "main",
         motion: ["full", "reduced"].includes(settings.motion) ? settings.motion : "system",
+        composerColor: ["red", "gray", "black", "white"].includes(settings.composerColor) ? settings.composerColor : "red",
         requireToolApproval: true,
+        workIntensity: normalizeIntensity(settings.workIntensity),
+        permissionMode: ["plan", "ask", "auto", "full"].includes(settings.permissionMode) ? settings.permissionMode : "ask", monthlyTokenBudget: Math.round(num(settings.monthlyTokenBudget, 0, 0, 1e12)),
+        permissionRules: normalizePermissionRules(settings.permissionRules),
+        workspaceRoots: normalizeWorkspaceRoots(settings.workspaceRoots),
+        childAgentMaxDepth: Math.max(1, Math.min(4, Math.floor(Number(settings.childAgentMaxDepth)) || 1)),
         activeCodeProjectId: str(settings.activeCodeProjectId, 100),
         codeWrap: bool(settings.codeWrap, false),
-        codeFontSize: Math.round(num(settings.codeFontSize, 14, 11, 22)),
+        codeFontSize: Math.round(num(settings.codeFontSize, 14, 14, 22)),
         codeTabSize: [2,4].includes(settings.codeTabSize) ? settings.codeTabSize : 2
       },
       usage: {
         requests: Math.round(num(raw.usage && raw.usage.requests, 0, 0, 1e9)),
         estimatedTokens: Math.round(num(raw.usage && raw.usage.estimatedTokens, 0, 0, 1e12)),
         toolCalls: Math.round(num(raw.usage && raw.usage.toolCalls, 0, 0, 1e9))
-      }
+      },
+      usageEvents: arr(raw.usageEvents, 2000).map((event) => event && typeof event === "object" ? {
+        at: Math.round(num(event.at, Date.now(), 0, 4102444800000)), provider: str(event.provider, 120), model: str(event.model, 200),
+        agent: str(event.agent, 120), intensity: normalizeIntensity(event.intensity), skills: arr(event.skills, 20).map((x) => str(x, 64)).filter(Boolean),
+        protocol: event.protocol ? normalizeProtocol(event.protocol) : "",
+        tokens: Math.round(num(event.tokens, 0, 0, 1e9)),
+        promptTokens: Math.round(num(event.promptTokens ?? event.inputTokens, 0, 0, 1e9)),
+        inputTokens: Math.round(num(event.inputTokens ?? event.promptTokens, 0, 0, 1e9)),
+        completionTokens: Math.round(num(event.completionTokens ?? event.outputTokens, 0, 0, 1e9)),
+        outputTokens: Math.round(num(event.outputTokens ?? event.completionTokens, 0, 0, 1e9)),
+        reasoningTokens: Math.round(num(event.reasoningTokens, 0, 0, 1e9)), cachedTokens: Math.round(num(event.cachedTokens, 0, 0, 1e9)), toolCalls: Math.round(num(event.toolCalls, 0, 0, 1000)),
+        contextTokens: Math.round(num(event.contextTokens ?? event.inputContextTokens, 0, 0, TOKEN_LIMITS.input.max)),
+        maxOutputTokens: Math.round(num(event.maxOutputTokens, 0, 0, TOKEN_LIMITS.output.max)),
+        effectiveMaxOutputTokens: Math.round(num(event.effectiveMaxOutputTokens, 0, 0, TOKEN_LIMITS.output.max)),
+        estimatedInputTokens: Math.round(num(event.estimatedInputTokens, 0, 0, 1e9)),
+        inputTruncated: event.inputTruncated === true,
+        durationMs: Math.round(num(event.durationMs, 0, 0, 86400000)), estimatedCost: num(event.estimatedCost, 0, 0, 1e9), estimated: event.estimated !== false
+      } : null).filter(Boolean).slice(-2000)
     };
   }
   function exportState(state) {
     const clean = normalizeState(state);
     clean.support = defaultSupport();
+    if (clean.companion) clean.companion.token = "";
     for (const provider of clean.providers) provider.apiKey = "";
     for (const server of clean.mcpServers) server.authHeader = "";
     for (const project of clean.codeProjects) {
@@ -1141,7 +1899,15 @@
       return this.request("tools/call", { name, arguments: args }, signal);
     }
   }
-  function estimateTokens(text) { return Math.ceil(String(text || "").length / 4); }
+  function estimateTokens(text) {
+    const value = String(text ?? "");
+    if (!value) return 0;
+    // Script-aware rough estimate: CJK characters cost about one token
+    // each, other text about four characters per token. Always an estimate.
+    let cjk = 0;
+    for (const ch of value) if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(ch)) cjk++;
+    return Math.max(1, Math.ceil(cjk + (value.length - cjk) / 4));
+  }
   function demoReply(prompt, context = {}) {
     const text = str(prompt, 20000).trim();
     const calc = /(?:calculate|compute|what is)\s+([0-9+\-*/%^().,\s_a-z]+)\??$/i.exec(text);
@@ -1151,7 +1917,7 @@
     if (/\b(time|date|today)\b/i.test(text)) return `Current local date and time: ${new Date().toLocaleString("en-GB")}.`;
     const memory = context.memories && context.memories.length ? `\n\nRelevant memory:\n${context.memories.map((m) => `- ${m.text}`).join("\n")}` : "";
     const docs = context.documents && context.documents.length ? `\n\nRelevant knowledge:\n${context.documents.map((d) => `- ${d.title}: ${d.chunk.slice(0, 500)}`).join("\n")}` : "";
-    return `Offline Demo response\n\nI received your request: "${text.slice(0, 500)}"\n\nConnect an OpenAI-compatible provider or a local Ollama server in Settings for model-generated answers. Memory, knowledge search, tasks, workflows, built-in tools, and MCP tools remain available without an account.${memory}${docs}`;
+    return `Offline Demo response\n\nI received your request: "${text.slice(0, 500)}"\n\nConnect a supported provider or a local model server in Settings for model-generated answers. Memory, knowledge search, tasks, workflows, built-in tools, and MCP tools remain available without an account.${memory}${docs}`;
   }
   /* Streaming + tool calling: incremental parsers shared by OpenAI-compatible
      (SSE) and Ollama (NDJSON) providers. All provider output is untrusted and
@@ -1216,26 +1982,134 @@
     });
     return fragments;
   }
+  function normalizeUsage(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const response = raw.response && typeof raw.response === "object" ? raw.response : null;
+    const message = raw.message && typeof raw.message === "object" ? raw.message : null;
+    const u = (response && response.usage) || (message && message.usage) || (raw.usage && typeof raw.usage === "object" ? raw.usage : raw);
+    const meta = raw.usageMetadata && typeof raw.usageMetadata === "object" ? raw.usageMetadata : null;
+    const pick = (...values) => { for (const v of values) if (v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) >= 0) return Math.round(Number(v)); return 0; };
+    const anthropicCacheCreation = pick(u.cache_creation_input_tokens);
+    const anthropicCacheRead = pick(u.cache_read_input_tokens);
+    const isAnthropicUsage = u.cache_creation_input_tokens !== undefined || u.cache_read_input_tokens !== undefined || u.output_tokens_details !== undefined && u.input_tokens !== undefined && u.total_tokens === undefined;
+    let promptTokens = pick(u.prompt_tokens, u.input_tokens, meta && meta.promptTokenCount, raw.prompt_eval_count, u.tokens && u.tokens.input_tokens);
+    if (isAnthropicUsage) promptTokens += anthropicCacheCreation + anthropicCacheRead;
+    if (meta && meta.toolUsePromptTokenCount) promptTokens += pick(meta.toolUsePromptTokenCount);
+    const pickPositive = (...values) => { for (const v of values) if (v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) > 0) return Math.round(Number(v)); return 0; };
+    const reasoningTokens = pickPositive(
+      u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens,
+      u.output_tokens_details && u.output_tokens_details.reasoning_tokens,
+      u.output_tokens_details && u.output_tokens_details.thinking_tokens,
+      meta && meta.thoughtsTokenCount);
+    let completionTokens = pick(u.completion_tokens, u.output_tokens, meta && meta.candidatesTokenCount, raw.eval_count, u.tokens && u.tokens.output_tokens);
+    if (meta && meta.thoughtsTokenCount) completionTokens += pick(meta.thoughtsTokenCount);
+    const totalTokens = pick(u.total_tokens, meta && meta.totalTokenCount, promptTokens + completionTokens);
+    if (!totalTokens && !promptTokens && !completionTokens) return null;
+    const cost = Number(u.cost ?? u.total_cost ?? raw.cost);
+    return { promptTokens, inputTokens: promptTokens, completionTokens, outputTokens: completionTokens,
+      totalTokens: totalTokens || promptTokens + completionTokens,
+      reasoningTokens,
+      cachedTokens: pickPositive(u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens,
+        u.input_tokens_details && u.input_tokens_details.cached_tokens,
+        u.prompt_cache_hit_tokens, anthropicCacheRead, meta && meta.cachedContentTokenCount),
+      cost: Number.isFinite(cost) && cost >= 0 ? cost : null };
+  }
   function streamEventDelta(event, providerType) {
-    if (!event || typeof event !== "object") return { content: "", fragments: [], done: true };
+    const empty = { content: "", fragments: [], done: false, usage: null, error: null, finishReason: "" };
+    if (!event || typeof event !== "object") return { ...empty, done: true };
+    const adapter = ADAPTER_PROTOCOLS[providerType] ? providerType : protocolInfo(providerType).adapter;
+    const streamError = (data) => {
+      if (!data) return null;
+      const err = data.error && typeof data.error === "object" ? data.error : data;
+      const message = str(err.message || data.message || (typeof data.error === "string" ? data.error : ""), 1000);
+      return message ? { message, type: str(err.type || err.code || err.status, 120) } : null;
+    };
+    if (adapter === "openai-responses") {
+      const fragments = [];
+      const index = Math.min(15, Math.max(0, Number(event.output_index) || 0));
+      if (event.type === "response.output_item.added" && event.item && event.item.type === "function_call") {
+        fragments.push({ index, id: str(event.item.call_id || event.item.id, 100), name: str(event.item.name, 128), argsDelta: "" });
+      }
+      if (event.type === "response.function_call_arguments.delta") {
+        fragments.push({ index, id: "", name: "", argsDelta: str(event.delta, 20000) });
+      }
+      if (event.type === "response.function_call_arguments.done") {
+        fragments.push({ index, id: "", name: str(event.name, 128), argsDelta: "", argsReplace: str(event.arguments, 100000) });
+      }
+      if (event.type === "response.output_item.done" && event.item && event.item.type === "function_call") {
+        fragments.push({ index, id: str(event.item.call_id || event.item.id, 100), name: str(event.item.name, 128), argsDelta: "", argsReplace: str(event.item.arguments, 100000) });
+      }
+      const terminal = ["response.completed", "response.incomplete", "response.failed"].includes(event.type);
+      const error = event.type === "error" ? streamError(event)
+        : event.type === "response.failed" ? streamError(event.response || event)
+        : event.type === "response.incomplete" && event.response && event.response.incomplete_details
+          ? { message: `Response incomplete: ${str(event.response.incomplete_details.reason, 200) || "unknown reason"}.`, type: "incomplete" }
+          : null;
+      return {
+        content: ["response.output_text.delta", "response.refusal.delta"].includes(event.type) ? str(event.delta, LIMITS.text) : "",
+        fragments, done: terminal || event.type === "error",
+        usage: normalizeUsage(event), error,
+        finishReason: event.response && event.response.status ? str(event.response.status, 80) : ""
+      };
+    }
+    if (adapter === "anthropic-messages") {
+      const delta = event.delta || {};
+      const fragments = [];
+      if (event.type === "content_block_start" && event.content_block && event.content_block.type === "tool_use") {
+        const initialInput = event.content_block.input && Object.keys(event.content_block.input).length ? JSON.stringify(event.content_block.input) : "";
+        fragments.push({ index: Math.min(15, Math.max(0, event.index || 0)), id: str(event.content_block.id, 100), name: str(event.content_block.name, 128), argsDelta: initialInput });
+      }
+      if (event.type === "content_block_delta" && delta.type === "input_json_delta") fragments.push({ index: Math.min(15, Math.max(0, event.index || 0)), id: "", name: "", argsDelta: str(delta.partial_json, 20000) });
+      return { content: event.type === "content_block_delta" && delta.type === "text_delta" ? str(delta.text, LIMITS.text) : "",
+        fragments, done: event.type === "message_stop" || event.type === "error", usage: normalizeUsage(event),
+        error: event.type === "error" ? streamError(event) : null,
+        finishReason: str(delta.stop_reason || (event.message && event.message.stop_reason), 80) };
+    }
+    if (adapter === "gemini-generate-content") {
+      const candidate = event.candidates && event.candidates[0] || {};
+      const parts = candidate.content && candidate.content.parts || [];
+      return { content: parts.filter((part) => !part.thought).map((part) => part.text || "").join("").slice(0, LIMITS.text),
+        fragments: parts.filter((part) => part.functionCall).map((part, index) => ({ index, id: str(part.functionCall.id, 100) || `call-${index + 1}`, name: str(part.functionCall.name, 128), argsDelta: "", argsReplace: JSON.stringify(part.functionCall.args || {}), thoughtSignature: str(part.thoughtSignature, 100000) })),
+        done: Boolean(candidate.finishReason), usage: normalizeUsage(event), error: streamError(event),
+        finishReason: str(candidate.finishReason, 80) };
+    }
+    if (adapter === "cohere-chat") {
+      const delta = event.delta || {};
+      const content = delta.message && Array.isArray(delta.message.content) ? delta.message.content.map((part) => part.text || "").join("") : str(delta.message && delta.message.content, LIMITS.text);
+      const calls = delta.message && (delta.message.tool_calls || delta.message.toolCalls) || [];
+      return { content, fragments: calls.map((call, index) => ({ index, id: str(call.id, 100), name: str(call.function && call.function.name || call.name, 128), argsDelta: typeof (call.function && call.function.arguments) === "string" ? call.function.arguments : "" })),
+        done: event.type === "message-end", usage: normalizeUsage(event), error: streamError(event), finishReason: str(delta.finish_reason, 80) };
+    }
+    if (adapter === "bedrock-converse") {
+      const delta = event.contentBlockDelta && event.contentBlockDelta.delta || {};
+      return { content: str(delta.text, LIMITS.text), fragments: delta.toolUse ? [{ index: Math.min(15, Math.max(0, event.contentBlockIndex || 0)), id: "", name: "", argsDelta: str(delta.toolUse.input, 20000) }] : [],
+        done: Boolean(event.messageStop), usage: normalizeUsage(event), error: streamError(event), finishReason: str(event.messageStop && event.messageStop.stopReason, 80) };
+    }
     let content = "";
-    if (providerType === "ollama") {
+    if (adapter === "ollama") {
       content = str(event.message && event.message.content, LIMITS.text);
     } else {
-      const delta = event.choices && event.choices[0] && event.choices[0].delta;
-      if (delta && typeof delta.content === "string") content = delta.content;
-      else if (delta && Array.isArray(delta.content)) content = delta.content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
+      const choice = event.choices && event.choices[0] || {};
+      const delta = choice.delta || choice.message || {};
+      if (typeof delta.content === "string") content = delta.content;
+      else if (Array.isArray(delta.content)) content = delta.content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
+      if (typeof delta.refusal === "string") content += delta.refusal;
     }
-    return { content: content.slice(0, LIMITS.text), fragments: toolCallFragments(event, providerType),
-      done: providerType === "ollama" ? event.done === true : false };
+    const choice = event.choices && event.choices[0] || {};
+    return { content: content.slice(0, LIMITS.text), fragments: toolCallFragments(event, adapter),
+      done: adapter === "ollama" ? event.done === true : Boolean(choice.finish_reason),
+      usage: normalizeUsage(event), error: streamError(event),
+      finishReason: str(choice.finish_reason || event.done_reason, 80) };
   }
   function mergeToolCallFragments(calls, fragments) {
     for (const fragment of fragments) {
       let call = calls[fragment.index];
       if (!call) call = calls[fragment.index] = { id: "", name: "", argumentsText: "" };
       if (fragment.id) call.id = fragment.id;
-      if (fragment.name) call.name = (call.name + fragment.name).slice(0, 128);
-      if (fragment.argsDelta) call.argumentsText = (call.argumentsText + fragment.argsDelta).slice(0, 100000);
+      if (fragment.name) call.name = (call.name && fragment.name.startsWith(call.name) ? fragment.name : call.name + fragment.name).slice(0, 128);
+      if (typeof fragment.argsReplace === "string" && fragment.argsReplace) call.argumentsText = fragment.argsReplace.slice(0, 100000);
+      else if (fragment.argsDelta) call.argumentsText = (call.argumentsText + fragment.argsDelta).slice(0, 100000);
+      if (fragment.thoughtSignature) call.thoughtSignature = str(fragment.thoughtSignature, 100000);
     }
     return calls;
   }
@@ -1245,7 +2119,7 @@
       let callId = /^[A-Za-z0-9_-]{1,100}$/.test(call.id || "") ? call.id : `call-${index + 1}`;
       while (seen.has(callId)) callId = `${callId}-x`;
       seen.add(callId);
-      return { id: callId, name: str(call.name, 128).trim(), argumentsText: str(call.argumentsText, 100000) };
+      return { id: callId, name: str(call.name, 128).trim(), argumentsText: str(call.argumentsText, 100000), ...(call.thoughtSignature ? { thoughtSignature: str(call.thoughtSignature, 100000) } : {}) };
     }).filter((call) => /^[A-Za-z0-9_-]{1,128}$/.test(call.name));
   }
   function parseToolArguments(argumentsText) {
@@ -1271,6 +2145,1790 @@
       tool("create_task", "Create a task in the local task list. Requires user approval.", { title: { type: "string" }, notes: { type: "string" } }, ["title"])
     ];
   }
+  /* Skills, provider presets, and work-intensity modes. Skills are
+     declarative instructions only: they never carry executable code, never
+     bypass tool approval, and external skills keep their own source/license. */
+  const SKILL_PERMISSIONS = new Set(["filesystem.read","filesystem.write","network.read","network.write","process.execute","media.read","media.write","memory.read","memory.write","task.write"]);
+  const SKILL_SECRET = /(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|api[_-]?key\s*[:=]\s*["'][^"']{8,}["']|password\s*[:=]\s*["'][^"']{4,}["'])/i;
+  const SKILL_UNSAFE = /(?:<script\b|<iframe\b|javascript:|data:text\/html|\son\w+\s*=)/i;
+  function cloneJson(value) { return JSON.parse(JSON.stringify(value)); }
+  function scanUnsafeKeys(value, depth = 0) {
+    if (depth > 30) throw new Error("Import is nested too deeply.");
+    if (Array.isArray(value)) { if (value.length > 5000) throw new Error("Import array is too large."); value.forEach((item) => scanUnsafeKeys(item, depth + 1)); return; }
+    if (!value || typeof value !== "object") return;
+    for (const [key, item] of Object.entries(value)) {
+      if (["__proto__", "prototype", "constructor"].includes(key)) throw new Error(`Unsafe key: ${key}`);
+      scanUnsafeKeys(item, depth + 1);
+    }
+  }
+  function skillText(value, max, label) {
+    if (typeof value !== "string" || !value.trim() || value.length > max) throw new Error(`Invalid ${label}.`);
+    if (SKILL_SECRET.test(value)) throw new Error(`Secret-like value in ${label}.`);
+    return value;
+  }
+  function compareVersions(a, b) {
+    const pa = String(a || "0.0.0").split("-")[0].split(".").map(Number);
+    const pb = String(b || "0.0.0").split("-")[0].split(".").map(Number);
+    for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return Math.sign((pa[i] || 0) - (pb[i] || 0));
+    return 0;
+  }
+  function validateSkillManifest(manifest) {
+    scanUnsafeKeys(manifest);
+    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) || manifest.schemaVersion !== 1) throw new Error("Unsupported skill schema.");
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(manifest.id || "") || manifest.id.length > 64 || manifest.name !== manifest.id) throw new Error("Invalid skill id/name.");
+    skillText(manifest.displayName, 120, "displayName"); skillText(manifest.description, 1024, "description"); skillText(manifest.category, 60, "category");
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(manifest.version || "")) throw new Error("Invalid skill version.");
+    const source = manifest.source || { type: "first-party", name: "A.R.J", url: "https://github.com/ARJ-CODEX", license: "Proprietary A.R.J License", reviewStatus: "verified" };
+    if (!source || typeof source !== "object" || !["first-party", "external"].includes(source.type)) throw new Error("Invalid skill source.");
+    skillText(source.name, 120, "source name"); skillText(source.license, 160, "source license");
+    let sourceUrl; try { sourceUrl = new URL(source.url); } catch { throw new Error("Invalid source URL."); }
+    if (sourceUrl.protocol !== "https:" || sourceUrl.username || sourceUrl.password) throw new Error("Source URL must be credential-free HTTPS.");
+    if (source.type === "first-party") {
+      if (manifest.owner !== "A.R.J" || manifest.homepage !== "https://github.com/ARJ-CODEX" || manifest.license !== "Proprietary A.R.J License" || source.name !== "A.R.J" || source.reviewStatus !== "verified") throw new Error("Invalid first-party owner, homepage, license, or review status.");
+    } else {
+      if (manifest.owner === "A.R.J" || source.name === "A.R.J") throw new Error("External skills must not claim first-party ownership.");
+      skillText(manifest.owner, 120, "owner"); skillText(manifest.license, 160, "license");
+      if (!["reviewed", "unreviewed"].includes(source.reviewStatus)) throw new Error("Invalid external review status.");
+    }
+    if (manifest.entrypoint !== "SKILL.md") throw new Error("Skill entrypoint must be SKILL.md.");
+    for (const key of ["tags", "triggers", "tools", "permissions", "examples", "tests"]) if (!Array.isArray(manifest[key])) throw new Error(`Invalid ${key}.`);
+    if (manifest.tags.length > 20 || manifest.triggers.length > 20 || manifest.tools.length > 64 || manifest.permissions.length > 32 || manifest.examples.length > 20 || manifest.tests.length > 50) throw new Error("Skill manifest is too large.");
+    manifest.tags.forEach((tag) => skillText(tag, 40, "tag"));
+    manifest.triggers.forEach((trigger) => skillText(trigger, 500, "trigger"));
+    if (!manifest.inputs || manifest.inputs.type !== "object" || !manifest.outputs || manifest.outputs.type !== "object") throw new Error("Invalid input/output schema.");
+    for (const tool of manifest.tools) {
+      if (!tool || !/^[A-Za-z0-9_.:*-]{1,128}$/.test(tool.name || "") || !["builtin", "mcp"].includes(tool.kind) || !["read", "write", "external", "destructive"].includes(tool.permission) || tool.approval !== "always" || typeof tool.required !== "boolean") throw new Error("Invalid tool declaration.");
+    }
+    for (const permission of manifest.permissions) if (!SKILL_PERMISSIONS.has(permission)) throw new Error(`Unknown permission: ${permission}`);
+    const safety = manifest.safety;
+    if (!safety || safety.declarativeOnly !== true || safety.executableCode !== false || safety.secretsAllowed !== false || safety.toolApproval !== "always" || safety.destructiveActions !== "explicit-confirmation") throw new Error("Unsafe skill safety declaration.");
+    return cloneJson({ ...manifest, source });
+  }
+  function validateSkillInstructions(text, skillId) {
+    skillText(text, 30000, "instructions");
+    if (SKILL_UNSAFE.test(text)) throw new Error("Unsafe active content in instructions.");
+    if (!text.startsWith("---\n") || !text.includes(`\nname: ${skillId}\n`) || !text.includes("\ndescription:")) throw new Error("SKILL.md frontmatter does not match manifest.");
+    return text;
+  }
+  function parseSkillPack(input) {
+    const text = typeof input === "string" ? input : JSON.stringify(input);
+    if (!text || text.length > 5 * 1024 * 1024) throw new Error("Skill pack is too large.");
+    let pack; try { pack = typeof input === "string" ? JSON.parse(input) : cloneJson(input); } catch { throw new Error("Skill pack is not valid JSON."); }
+    scanUnsafeKeys(pack);
+    if (!pack || pack.app !== "AgentForge" || pack.type !== "skill-pack" || pack.version !== 1) throw new Error("Unsupported skill pack.");
+    skillText(pack.owner, 120, "pack owner"); skillText(pack.license, 160, "pack license");
+    if (!Array.isArray(pack.skills) || !pack.skills.length || pack.skills.length > LIMITS.skills) throw new Error("Skill pack is empty or too large.");
+    const seen = new Set();
+    const skills = pack.skills.map((entry) => {
+      if (!entry || typeof entry !== "object") throw new Error("Invalid skill entry.");
+      const manifest = validateSkillManifest(entry.manifest);
+      if (seen.has(manifest.id)) throw new Error(`Duplicate skill: ${manifest.id}`);
+      seen.add(manifest.id);
+      return { manifest, instructions: validateSkillInstructions(entry.instructions, manifest.id) };
+    });
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(pack.packVersion || "")) throw new Error("Invalid pack version.");
+    return { app: "AgentForge", type: "skill-pack", version: 1, packId: skillText(pack.packId, 100, "packId"), name: skillText(pack.name, 120, "name"), packVersion: pack.packVersion, owner: pack.owner, homepage: typeof pack.homepage === "string" && pack.homepage.startsWith("https://") ? pack.homepage : "https://github.com/ARJ-CODEX", license: pack.license, exportedAt: new Date().toISOString(), skills };
+  }
+  function emptySkillsState() { return { version: 1, installed: {}, globalEnabled: {}, agentEnabled: {}, autoInvoke: {}, permissionPolicy: {}, scope: {}, activity: [] }; }
+  function normalizeSkillsState(raw) {
+    const clean = emptySkillsState();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return clean;
+    const installed = raw.installed && typeof raw.installed === "object" && !Array.isArray(raw.installed) ? raw.installed : {};
+    for (const [skillId, entry] of Object.entries(installed).slice(0, LIMITS.skills)) {
+      if (!/^[a-z0-9-]+$/.test(skillId) || !entry || typeof entry !== "object") continue;
+      try {
+        const pack = parseSkillPack({ app: "AgentForge", type: "skill-pack", version: 1, packId: "installed", name: "Installed", packVersion: "1.0.0", owner: "A.R.J", license: "Proprietary A.R.J License", skills: [entry] });
+        const skill = pack.skills[0];
+        if (skill.manifest.id !== skillId) continue;
+        clean.installed[skillId] = { ...skill, installedAt: str(entry.installedAt, 40), source: skill.manifest.source.type };
+      } catch { /* Drop invalid installed skills; keep the rest of the workspace. */ }
+    }
+    const globalEnabled = raw.globalEnabled && typeof raw.globalEnabled === "object" ? raw.globalEnabled : {};
+    for (const [skillId, value] of Object.entries(globalEnabled)) if (clean.installed[skillId]) clean.globalEnabled[skillId] = value === true;
+    const agentEnabled = raw.agentEnabled && typeof raw.agentEnabled === "object" ? raw.agentEnabled : {};
+    for (const [agentId, map] of Object.entries(agentEnabled).slice(0, LIMITS.agents)) {
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(agentId) || !map || typeof map !== "object") continue;
+      clean.agentEnabled[agentId] = {};
+      for (const [skillId, value] of Object.entries(map)) if (clean.installed[skillId] && typeof value === "boolean") clean.agentEnabled[agentId][skillId] = value;
+    }
+    for (const field of ["autoInvoke", "permissionPolicy", "scope"]) {
+      clean[field] = {};
+      const map = raw[field] && typeof raw[field] === "object" ? raw[field] : {};
+      for (const [skillId, value] of Object.entries(map)) {
+        if (!clean.installed[skillId]) continue;
+        if (field === "autoInvoke") clean[field][skillId] = value !== false;
+        else if (field === "permissionPolicy" && ["allow", "ask", "deny"].includes(value)) clean[field][skillId] = value;
+        else if (field === "scope" && ["global", "project", "agent"].includes(value)) clean[field][skillId] = value;
+      }
+    }
+    clean.activity = arr(raw.activity, 200).map((item) => item && typeof item === "object" ? { action: str(item.action, 40), skillId: str(item.skillId, 64), at: str(item.at, 40) } : null).filter((item) => item && item.action);
+    return clean;
+  }
+  function logSkill(state, action, skillId) {
+    state.activity.unshift({ action, skillId, at: new Date().toISOString() });
+    state.activity = state.activity.slice(0, 200);
+  }
+  function installSkillPack(rawState, input, options = {}) {
+    const next = normalizeSkillsState(cloneJson(rawState || emptySkillsState()));
+    const pack = parseSkillPack(input);
+    const changes = [];
+    for (const skill of pack.skills) {
+      const skillId = skill.manifest.id;
+      const old = next.installed[skillId];
+      if (old && !options.replace && compareVersions(skill.manifest.version, old.manifest.version) <= 0) { changes.push({ id: skillId, status: "skipped-current" }); continue; }
+      if (!old && Object.keys(next.installed).length >= LIMITS.skills) throw new Error("Skill limit reached. Uninstall a skill first.");
+      next.installed[skillId] = { ...skill, installedAt: new Date().toISOString(), source: skill.manifest.source.type };
+      if (!(skillId in next.globalEnabled)) next.globalEnabled[skillId] = false;
+      changes.push({ id: skillId, status: old ? "updated" : "installed", from: old ? old.manifest.version : null, to: skill.manifest.version });
+      logSkill(next, old ? "update" : "install", skillId);
+    }
+    return { state: next, changes };
+  }
+  function uninstallSkill(rawState, skillId) {
+    const next = normalizeSkillsState(cloneJson(rawState || emptySkillsState()));
+    delete next.installed[skillId]; delete next.globalEnabled[skillId]; delete next.autoInvoke[skillId]; delete next.permissionPolicy[skillId]; delete next.scope[skillId];
+    for (const map of Object.values(next.agentEnabled)) delete map[skillId];
+    logSkill(next, "uninstall", skillId);
+    return next;
+  }
+  function setSkillGlobalEnabled(rawState, skillId, enabled) {
+    const next = normalizeSkillsState(cloneJson(rawState || emptySkillsState()));
+    if (!next.installed[skillId]) throw new Error("Skill is not installed.");
+    next.globalEnabled[skillId] = enabled === true;
+    logSkill(next, enabled ? "enable-global" : "disable-global", skillId);
+    return next;
+  }
+  function setSkillAgentEnabled(rawState, agentId, skillId, enabled) {
+    const next = normalizeSkillsState(cloneJson(rawState || emptySkillsState()));
+    if (!next.installed[skillId]) throw new Error("Skill is not installed.");
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(agentId || "")) throw new Error("Invalid agent id.");
+    if (!next.agentEnabled[agentId]) next.agentEnabled[agentId] = {};
+    if (enabled === null) delete next.agentEnabled[agentId][skillId];
+    else next.agentEnabled[agentId][skillId] = enabled === true;
+    logSkill(next, "agent-toggle", skillId);
+    return next;
+  }
+  function skillEffectiveEnabled(rawState, agentId, skillId) {
+    const clean = normalizeSkillsState(rawState);
+    if (!clean.installed[skillId]) return false;
+    const perAgent = agentId && clean.agentEnabled[agentId] ? clean.agentEnabled[agentId][skillId] : undefined;
+    return typeof perAgent === "boolean" ? perAgent : clean.globalEnabled[skillId] === true;
+  }
+  function activeSkillsForAgent(rawState, agentId) {
+    const clean = normalizeSkillsState(rawState);
+    return Object.values(clean.installed).filter((skill) => skillEffectiveEnabled(clean, agentId, skill.manifest.id));
+  }
+  function skillCatalogView(catalog, rawState, query = "", category = "", source = "", agentId = "") {
+    const clean = normalizeSkillsState(rawState);
+    const q = str(query, 200).trim().toLowerCase();
+    const entries = new Map();
+    for (const item of Array.isArray(catalog) ? catalog : []) if (item && item.id) entries.set(item.id, { ...item });
+    for (const skill of Object.values(clean.installed)) {
+      const m = skill.manifest;
+      if (!entries.has(m.id)) entries.set(m.id, { id: m.id, displayName: m.displayName, version: m.version, description: m.description, category: m.category, tags: m.tags, permissions: m.permissions, owner: m.owner, license: m.license, sourceType: m.source.type, sourceName: m.source.name, reviewStatus: m.source.reviewStatus });
+    }
+    return [...entries.values()].filter((item) =>
+      (!category || item.category === category) && (!source || item.sourceType === source) &&
+      (!q || `${item.displayName} ${item.description} ${item.category} ${(item.tags || []).join(" ")}`.toLowerCase().includes(q)))
+      .map((item) => {
+        const installed = clean.installed[item.id];
+        return { ...item, installed: Boolean(installed), installedVersion: installed ? installed.manifest.version : null,
+          updateAvailable: Boolean(installed) && compareVersions(item.version, installed.manifest.version) > 0,
+          globalEnabled: clean.globalEnabled[item.id] === true,
+          agentEnabled: agentId && clean.agentEnabled[agentId] ? clean.agentEnabled[agentId][item.id] : undefined,
+          effectiveEnabled: skillEffectiveEnabled(clean, agentId, item.id), autoInvoke: clean.autoInvoke[item.id] !== false, permissionPolicy: clean.permissionPolicy[item.id] || "ask", scope: clean.scope[item.id] || "global" };
+      }).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }
+  function exportInstalledSkills(rawState) {
+    const clean = normalizeSkillsState(rawState);
+    const skills = Object.values(clean.installed);
+    if (!skills.length) throw new Error("No installed skills to export.");
+    const firstPartyOnly = skills.every((skill) => skill.manifest.source.type === "first-party");
+    return parseSkillPack({ app: "AgentForge", type: "skill-pack", version: 1, packId: "agentforge-installed-skills", name: "AgentForge Installed Skills", packVersion: "1.0.0", owner: firstPartyOnly ? "A.R.J" : "Mixed sources", license: firstPartyOnly ? "Proprietary A.R.J License" : "See each skill license", skills: skills.map(({ manifest, instructions }) => ({ manifest, instructions })) });
+  }
+
+  function setSkillPreference(rawState, skillId, field, value) {
+    const next = normalizeSkillsState(cloneJson(rawState || emptySkillsState()));
+    if (!next.installed[skillId]) throw new Error("Skill is not installed.");
+    if (field === "autoInvoke") next.autoInvoke[skillId] = value !== false;
+    else if (field === "permissionPolicy" && ["allow", "ask", "deny"].includes(value)) next.permissionPolicy[skillId] = value;
+    else if (field === "scope" && ["global", "project", "agent"].includes(value)) next.scope[skillId] = value;
+    else throw new Error("Invalid skill preference.");
+    logSkill(next, `preference-${field}`, skillId);
+    return next;
+  }
+  function parsePortableSkillMarkdown(text, sourceName = "Imported SKILL.md") {
+    const raw = str(text, 30000);
+    const nameMatch = /^name:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*$/m.exec(raw);
+    const descMatch = /^description:\s*(.+)$/m.exec(raw);
+    if (!raw.startsWith("---\n") || !nameMatch || !descMatch) throw new Error("Portable SKILL.md needs YAML frontmatter with name and description.");
+    const id = nameMatch[1];
+    const licenseMatch = /^license:\s*(.+)$/m.exec(raw);
+    const manifest = {
+      schemaVersion: 1, id, name: id, displayName: id.split("-").map((part) => part[0].toUpperCase() + part.slice(1)).join(" "),
+      version: "1.0.0", description: descMatch[1].trim().slice(0, 1024), category: "Imported", tags: ["imported"], owner: "External source",
+      homepage: "https://github.com/ARJ-CODEX", license: licenseMatch ? licenseMatch[1].trim().slice(0, 160) : "See source license",
+      entrypoint: "SKILL.md", triggers: [descMatch[1].trim().slice(0, 500)],
+      inputs: { type: "object", properties: { task: { type: "string" } }, required: ["task"] },
+      outputs: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
+      tools: [], permissions: [], examples: [], tests: [],
+      safety: { declarativeOnly: true, executableCode: false, secretsAllowed: false, networkByDefault: false, destructiveActions: "explicit-confirmation", toolApproval: "always" },
+      source: { type: "external", name: str(sourceName, 120, "External source"), url: "https://github.com/ARJ-CODEX", license: licenseMatch ? licenseMatch[1].trim().slice(0, 160) : "See source license", reviewStatus: "unreviewed" }
+    };
+    return parseSkillPack({ app: "AgentForge", type: "skill-pack", version: 1, packId: `portable-${id}`, name: manifest.displayName, packVersion: "1.0.0", owner: "External source", homepage: "https://github.com/ARJ-CODEX", license: manifest.license, skills: [{ manifest, instructions: raw }] });
+  }
+  function exportPortableSkill(rawState, skillId) {
+    const clean = normalizeSkillsState(rawState);
+    const skill = clean.installed[skillId];
+    if (!skill) throw new Error("Skill is not installed.");
+    return skill.instructions;
+  }
+  /* Run engine: ordered permission rules, approval ledger, loop guard,
+     workspace boundary checks, context compaction, conversation fork and
+     staged revert, child-agent planning, layered config, command templates,
+     tool-output bounds, and diagnostics. Original A.R.J implementation;
+     dependency-free and safe for hostile input. */
+  const PERMISSION_EFFECTS = Object.freeze(["allow", "ask", "deny"]);
+  const SECRET_RESOURCE = /(^|[\/\\])(\.env(\..*)?|\.envrc|id_(rsa|ed25519|ecdsa|dsa)(\.pub)?|.*\.(pem|key|p12|pfx|keystore|jks|keytab|ovpn|wallet))$|(^|[\/\\._-])(credentials?|secrets?)($|[\/\\._-])/i;
+  function isSecretResource(resource) {
+    const value = String(resource ?? "").trim();
+    if (!value) return false;
+    return SECRET_RESOURCE.test(value) || isSecretCodePath(value.replace(/\\/g, "/"));
+  }
+  const globCache = new Map();
+  function globMatch(pattern, value) {
+    const p = String(pattern ?? "");
+    const v = String(value ?? "");
+    if (p === "*") return true;
+    if (!p || p.length > 1024 || v.length > 8192) return false;
+    if ((p.match(/\*/g) || []).length > 64) return false;
+    if (!p.includes("*") && !p.includes("?")) return p.toLowerCase() === v.toLowerCase();
+    if (p.endsWith("/**") && !p.slice(0, -3).includes("*") && !p.slice(0, -3).includes("?")) {
+      const dir = p.slice(0, -3);
+      return v.toLowerCase() === dir.toLowerCase() || v.toLowerCase().startsWith(`${dir.toLowerCase()}/`);
+    }
+    const cached = globCache.get(p);
+    if (cached) return cached.test(v);
+    let re = "^";
+    for (let i = 0; i < p.length; i++) {
+      const c = p[i];
+      if (c === "*") {
+        if (p[i + 1] === "*") {
+          i++;
+          if (p[i + 1] === "/") { re += "(?:.*/)?"; i++; }
+          else re += ".*";
+        } else re += "[^/\\\\]*";
+      } else if (c === "?") re += "[^/\\\\]";
+      else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+    re += "$";
+    const compiled = new RegExp(re, "i");
+    if (globCache.size >= 1000) globCache.clear();
+    globCache.set(p, compiled);
+    return compiled.test(v);
+  }
+  function normalizePermissionRule(rule) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) return null;
+    const action = String(rule.action ?? rule.permission ?? "").trim().slice(0, 64);
+    const resource = String(rule.resource ?? rule.pattern ?? rule.path ?? "*").trim().slice(0, 512) || "*";
+    const effectRaw = String(rule.effect ?? rule.decision ?? "").trim().toLowerCase();
+    const effect = PERMISSION_EFFECTS.includes(effectRaw) ? effectRaw : null;
+    if (!action || !effect || !/^[A-Za-z0-9_.:*-]+$/.test(action)) return null;
+    if (/[\0\r\n]/.test(resource)) return null;
+    return { action, resource, effect };
+  }
+  function normalizePermissionRules(rules, cap = 500) {
+    const limit = Math.max(0, Math.min(2000, Math.floor(Number(cap)) || 0)) || 500;
+    return (Array.isArray(rules) ? rules : []).slice(0, limit * 4).map(normalizePermissionRule).filter(Boolean).slice(0, limit);
+  }
+  function normalizeWorkspaceRoots(value, cap = 50) {
+    const limit = Math.max(0, Math.min(200, Math.floor(Number(cap)) || 0)) || 50;
+    const list = Array.isArray(value) ? value : typeof value === "string" && value.trim() ? [value] : [];
+    const seen = new Set(); const roots = [];
+    for (const item of list.slice(0, limit * 4)) {
+      if (typeof item !== "string") continue;
+      let root = item.trim().slice(0, 1024);
+      if (!root || root.includes("\0") || /[\r\n]/.test(root)) continue;
+      if (root.length > 1) root = root.replace(/[\/\\]+$/, "") || root;
+      const key = root.replace(/\\/g, "/").toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key); roots.push(root);
+      if (roots.length >= limit) break;
+    }
+    return roots;
+  }
+  function normalizeCompactionMeta(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const summarisedCount = Math.round(num(raw.summarisedCount ?? raw.summarizedCount, 0, 0, 1e9));
+    const compactedAt = num(raw.compactedAt ?? raw.at, 0, 0, 4102444800000);
+    if (!summarisedCount && !compactedAt && !raw.idempotencyKey) return null;
+    return {
+      label: "summary-checkpoint",
+      compactedAt,
+      summarisedCount,
+      prunedToolOutputs: Math.round(num(raw.prunedToolOutputs, 0, 0, 1e9)),
+      tailCount: Math.round(num(raw.tailCount, 0, 0, 1e9)),
+      summaryMessageId: str(raw.summaryMessageId, 100),
+      idempotencyKey: str(raw.idempotencyKey, 200)
+    };
+  }
+  function normalizeToolOutputs(value, cap = 50) {
+    const limit = Math.max(0, Math.min(200, Math.floor(Number(cap)) || 0)) || 50;
+    const seen = new Set();
+    return arr(value, limit * 4).map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+      const rawText = typeof entry.text === "string" ? entry.text : typeof entry.output === "string" ? entry.output : typeof entry.content === "string" ? entry.content : "";
+      const bounded = truncateToolOutput(rawText, { maxLines: 400, maxBytes: 16384 });
+      return {
+        id: cleanId(entry.id, "tool-output", seen),
+        toolName: str(entry.toolName ?? entry.name, 128),
+        resource: redactCodeSecrets(str(entry.resource, 512)),
+        text: bounded.text,
+        truncated: Boolean(entry.truncated) || bounded.truncated,
+        createdAt: num(entry.createdAt, Date.now(), 0, 4102444800000)
+      };
+    }).filter(Boolean).slice(-limit);
+  }
+  function promptSlug(value, fallbackTitle = "") {
+    const slugify = (text) => String(text ?? "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64).replace(/-+$/, "");
+    return slugify(value) || slugify(fallbackTitle);
+  }
+  function dedupePromptSlugs(prompts) {
+    const seen = new Set();
+    for (const prompt of prompts) {
+      if (!prompt.slug) continue;
+      let slug = prompt.slug; let suffix = 2;
+      while (seen.has(slug)) slug = `${prompt.slug.slice(0, 58)}-${suffix++}`;
+      prompt.slug = slug; seen.add(slug);
+    }
+    return prompts;
+  }
+  function deepCloneSafe(value, depth = 0, seen = new WeakMap()) {
+    if (value === null || typeof value !== "object") return typeof value === "function" || typeof value === "symbol" ? undefined : value;
+    if (depth > 20) return undefined;
+    if (seen.has(value)) return seen.get(value);
+    if (Array.isArray(value)) {
+      const out = []; seen.set(value, out);
+      for (const item of value.slice(0, 5000)) out.push(deepCloneSafe(item, depth + 1, seen));
+      return out;
+    }
+    const out = {}; seen.set(value, out);
+    for (const [key, item] of Object.entries(value).slice(0, 500)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      const cloned = deepCloneSafe(item, depth + 1, seen);
+      if (cloned !== undefined) out[key] = cloned;
+    }
+    return out;
+  }
+  // Ordered rules: the last matching rule wins, so broad rules go first and
+  // narrow exceptions after them. Secret-looking resources are hard-denied
+  // for file/shell actions unless the winning rule is an explicit allow
+  // naming that exact resource.
+  const normalizedRuleCache = new WeakMap();
+  function cleanRulesCached(rules) {
+    if (!Array.isArray(rules)) return [];
+    const cached = normalizedRuleCache.get(rules);
+    if (cached && cached.snapshot.length === rules.length &&
+        cached.snapshot.every((snap, i) => {
+          const rule = rules[i];
+          return rule && typeof rule === "object" &&
+            (rule.action ?? rule.permission) === snap[0] &&
+            (rule.resource ?? rule.pattern ?? rule.path) === snap[1] &&
+            (rule.effect ?? rule.decision) === snap[2];
+        })) return cached.entries;
+    const entries = normalizePermissionRules(rules, 2000).map((rule) => {
+      const pattern = rule.resource;
+      const dirGlob = pattern.endsWith("/**") && !pattern.slice(0, -3).includes("*") && !pattern.slice(0, -3).includes("?");
+      return {
+        rule,
+        kind: pattern === "*" ? "star" : dirGlob ? "dir" : !pattern.includes("*") && !pattern.includes("?") ? "literal" : "glob",
+        resourceLower: pattern.toLowerCase(),
+        dirLower: dirGlob ? pattern.slice(0, -3).toLowerCase() : "",
+        prefixLower: dirGlob ? pattern.slice(0, -2).toLowerCase() : ""
+      };
+    });
+    const snapshot = rules.map((rule) => rule && typeof rule === "object"
+      ? [rule.action ?? rule.permission, rule.resource ?? rule.pattern ?? rule.path, rule.effect ?? rule.decision]
+      : [undefined, undefined, undefined]);
+    normalizedRuleCache.set(rules, { entries, snapshot });
+    return entries;
+  }
+  function evaluatePermission(rules, action, resource, fallback = "ask") {
+    const clean = cleanRulesCached(rules);
+    const act = String(action ?? "").slice(0, 64);
+    const res = String(resource ?? "*").slice(0, 1024) || "*";
+    let decision = null;
+    const resLower = res.toLowerCase();
+    for (const entry of clean) {
+      const rule = entry.rule;
+      if (rule.action !== act && rule.action !== "*" && !globMatch(rule.action, act)) continue;
+      const matched = entry.kind === "star" ? true
+        : entry.kind === "literal" ? entry.resourceLower === resLower
+        : entry.kind === "dir" ? resLower === entry.dirLower || resLower.startsWith(entry.prefixLower)
+        : globMatch(rule.resource, res);
+      if (matched) decision = rule;
+    }
+    const secret = isSecretResource(res) && ["read", "edit", "write", "delete", "shell", "external_directory"].includes(act);
+    if (secret && !(decision && decision.effect === "allow" && decision.resource === res)) {
+      return { effect: "deny", reason: "Secret-looking resource is protected by default.", rule: decision, secret: true };
+    }
+    if (decision) return { effect: decision.effect, reason: `Matched rule ${decision.action} ${decision.resource}.`, rule: decision, secret };
+    return { effect: PERMISSION_EFFECTS.includes(fallback) ? fallback : "ask", reason: "No rule matched; using the default.", rule: null, secret };
+  }
+  class ApprovalLedger {
+    constructor() { this.saved = []; this.once = new Set(); }
+    key(action, resource) { return `${String(action ?? "").slice(0, 64)}\n${String(resource ?? "").slice(0, 1024)}`; }
+    approveOnce(action, resource) {
+      this.once.add(this.key(action, resource));
+      while (this.once.size > 500) this.once.delete(this.once.values().next().value);
+    }
+    hasOnce(action, resource) { return this.once.has(this.key(action, resource)); }
+    consumeOnce(action, resource) { return this.once.delete(this.key(action, resource)); }
+    approveAlways(action, resourcePattern) {
+      const rule = normalizePermissionRule({ action, resource: resourcePattern, effect: "allow" });
+      if (rule && !this.saved.some((r) => r.action === rule.action && r.resource === rule.resource)) {
+        this.saved.push(rule);
+        if (this.saved.length > 500) this.saved.splice(0, this.saved.length - 500);
+      }
+      return rule;
+    }
+    revoke(action, resourcePattern) {
+      this.saved = this.saved.filter((r) => !(r.action === action && r.resource === resourcePattern));
+      this.once.delete(this.key(action, resourcePattern));
+    }
+    clear() { this.saved = []; this.once.clear(); }
+    savedRules() { return this.saved.map((rule) => ({ ...rule })); }
+    decide(rules, action, resource, fallback = "ask") {
+      const base = evaluatePermission(rules, action, resource, fallback);
+      if (base.effect === "deny") {
+        // A saved exact-path allow is the one explicit exception to the
+        // secret hard-deny; it never overrides a deny rule.
+        if (base.secret && !(base.rule && base.rule.effect === "deny")) {
+          const saved = evaluatePermission(this.saved, action, resource, "ask");
+          if (saved.effect === "allow" && saved.rule && saved.rule.resource === String(resource ?? "")) {
+            return { effect: "allow", reason: "Saved exact-path approval for this session.", rule: saved.rule, secret: true };
+          }
+        }
+        return base;
+      }
+      if (base.effect !== "ask") return base;
+      if (this.consumeOnce(action, resource)) {
+        return { effect: "allow", reason: "One-time approval consumed.", rule: null, secret: base.secret };
+      }
+      const saved = evaluatePermission(this.saved, action, resource, "ask");
+      if (saved.effect === "allow") return { effect: "allow", reason: "Saved approval for this session.", rule: saved.rule, secret: base.secret };
+      return base;
+    }
+  }
+  function stableStringify(value, depth = 0) {
+    if (depth > 6) return '"…"';
+    if (value === null) return "null";
+    if (typeof value === "bigint") return `"${value.toString()}n"`;
+    if (typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (Array.isArray(value)) return `[${value.slice(0, 100).map((v) => stableStringify(v, depth + 1)).join(",")}]`;
+    const keys = Object.keys(value).sort().slice(0, 100);
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k], depth + 1)}`).join(",")}}`;
+  }
+  class LoopGuard {
+    constructor(threshold = 3, window = 12) {
+      this.threshold = Math.max(2, Math.min(10, Math.floor(Number(threshold)) || 3));
+      this.window = Math.max(this.threshold, Math.min(200, Math.floor(Number(window)) || 12));
+      this.history = [];
+    }
+    record(name, args) {
+      const signature = redactCodeSecrets(`${String(name ?? "").slice(0, 128)}\n${stableStringify(args).slice(0, 4096)}`);
+      this.history.push(signature);
+      if (this.history.length > this.window) this.history.splice(0, this.history.length - this.window);
+      const repeats = this.history.filter((s) => s === signature).length;
+      return { repeats, tripped: repeats >= this.threshold, signature };
+    }
+    reset() { this.history = []; }
+  }
+  function normalizeFsPath(value) {
+    let p = String(value ?? "").trim().replace(/\\/g, "/");
+    if (!p || p.includes("\0")) return "";
+    let prefix = "";
+    const drive = /^([A-Za-z]:)(\/|$)/.exec(p);
+    if (drive) { prefix = `${drive[1]}/`; p = p.slice(drive[0].length); }
+    else if (p.startsWith("//")) { prefix = "//"; p = p.replace(/^\/+/, ""); }
+    else if (p.startsWith("/")) { prefix = "/"; p = p.replace(/^\/+/, ""); }
+    const parts = [];
+    for (const part of p.split("/")) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        if (parts.length && parts[parts.length - 1] !== "..") parts.pop();
+        else if (!prefix) parts.push("..");
+      } else parts.push(part);
+    }
+    const joined = parts.join("/");
+    if (prefix === "//") return joined ? `//${joined}` : "//";
+    if (prefix) return joined ? `${prefix}${joined}` : prefix;
+    return joined || ".";
+  }
+  function isInsideRoots(resource, roots) {
+    const res = normalizeFsPath(resource);
+    if (!res || res === ".") return false;
+    return normalizeWorkspaceRoots(roots, 200).some((root) => {
+      const r = normalizeFsPath(root);
+      if (!r || r === ".") return false;
+      const windowsPath = /^[A-Za-z]:\//.test(res) || /^[A-Za-z]:\//.test(r);
+      const a = windowsPath ? res.toLowerCase() : res;
+      const b = windowsPath ? r.toLowerCase() : r;
+      if (b === "/") return a.startsWith("/");
+      return a === b || a.startsWith(b.endsWith("/") ? b : `${b}/`);
+    });
+  }
+  function externalDirectoryDecision(resource, roots, rules) {
+    const normalized = normalizeFsPath(resource) || String(resource ?? "").slice(0, 1024);
+    if (isInsideRoots(normalized, roots)) return { external: false, effect: "allow", reason: "Inside the active workspace.", boundary: null, secret: isSecretResource(normalized) };
+    const parent = normalized.includes("/") ? normalized.slice(0, normalized.lastIndexOf("/")) : "";
+    const boundary = `${parent || (normalized.startsWith("/") ? "" : ".")}/*`;
+    if (isSecretResource(normalized)) {
+      const exact = evaluatePermission(rules, "external_directory", normalized, "ask");
+      if (exact.effect !== "allow") {
+        return { external: true, boundary, effect: "deny", reason: "Secret-looking resource outside the workspace is protected by default.", rule: exact.rule, secret: true };
+      }
+      return { external: true, boundary, effect: "allow", reason: "Exact-path allow rule for this external resource.", rule: exact.rule, secret: true };
+    }
+    const decision = evaluatePermission(rules, "external_directory", boundary, "ask");
+    // A rule naming the exact external path also counts, not only the
+    // parent-directory boundary pattern.
+    if (decision.effect === "ask" && !decision.rule) {
+      const exact = evaluatePermission(rules, "external_directory", normalized, "ask");
+      if (exact.rule) return { external: true, boundary, ...exact };
+    }
+    return { external: true, boundary, ...decision };
+  }
+  function messageTokens(message) {
+    if (!message || typeof message !== "object") return 0;
+    let total = estimateTokens(message.content ?? message.text ?? "");
+    if (Array.isArray(message.attachments)) {
+      for (const a of message.attachments.slice(0, 50)) {
+        total += Math.max(0, Math.min(200000, Number(a && a.estimatedTokens) || 0));
+        if (a && typeof a.extractedText === "string") total += estimateTokens(a.extractedText);
+        if (a && a.kind === "image" && a.previewDataUrl) total += 1000;
+      }
+    }
+    return total;
+  }
+  // Plan a compaction: keep a recent tail within keepTokens, summarise the
+  // rest, and prune bulky old tool outputs first. Pure planning; the caller
+  // runs the summary request and swaps the checkpoint in atomically.
+  function planCompaction(messages, options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
+    const list = Array.isArray(messages) ? messages : [];
+    const contextLimit = Math.max(1000, Math.min(10000000, Number(opts.contextLimit) || 128000));
+    const rawKeep = Number(opts.keepTokens);
+    const keepTokens = Math.max(0, Math.min(contextLimit, Number.isFinite(rawKeep) ? rawKeep : 15000));
+    const rawBuffer = Number(opts.bufferShare);
+    const bufferShare = Math.max(0, Math.min(0.5, Number.isFinite(rawBuffer) ? rawBuffer : 0.1));
+    const threshold = Math.floor(contextLimit * (1 - bufferShare));
+    const sizes = list.map(messageTokens);
+    const total = sizes.reduce((a, b) => a + b, 0);
+    let tailTokens = 0;
+    let tailStart = list.length;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (tailTokens + sizes[i] > keepTokens && tailStart < list.length) break;
+      tailTokens += sizes[i];
+      tailStart = i;
+      if (tailTokens >= keepTokens) break;
+    }
+    const head = list.slice(0, tailStart);
+    const pruneCandidates = head
+      .map((m, i) => ({ index: i, id: (m && m.id) ?? null, tokens: sizes[i], role: (m && m.role) ?? "" }))
+      .filter((x) => x.role === "tool" && x.tokens > 500)
+      .sort((a, b) => b.tokens - a.tokens)
+      .slice(0, 1000);
+    return {
+      needed: total >= threshold && head.length > 0,
+      totalTokens: total,
+      threshold,
+      contextLimit,
+      keepTokens,
+      tailStart,
+      tailTokens,
+      summariseCount: head.length,
+      pruneCandidates,
+      pruneSavings: pruneCandidates.reduce((a, x) => a + x.tokens, 0),
+      idempotencyKey: `compact:${list.length}:${total}:${tailStart}`
+    };
+  }
+  class CompactionGate {
+    constructor() { this.pending = null; this.overflowRetries = 0; }
+    request(plan) {
+      if (this.pending) return { merged: true, key: this.pending.idempotencyKey ?? null };
+      this.pending = plan && typeof plan === "object" ? plan : null;
+      return { merged: false, key: (plan && plan.idempotencyKey) ?? null };
+    }
+    complete() { const done = this.pending; this.pending = null; return done; }
+    // A provider "too long" rejection earns exactly one compact-and-retry.
+    overflowDecision() {
+      if (this.overflowRetries >= 1) return { retry: false, reason: "Already compacted and retried once." };
+      this.overflowRetries++;
+      return { retry: true, reason: "Compact, then retry the request once." };
+    }
+    resetOverflow() { this.overflowRetries = 0; }
+  }
+  function applyCompaction(input, options = {}, maybePlan) {
+    const opts = typeof options === "string" ? { summary: options, plan: maybePlan }
+      : options && typeof options === "object" ? options : {};
+    const isConversation = Boolean(input && typeof input === "object" && !Array.isArray(input));
+    const messages = Array.isArray(input) ? input
+      : isConversation && Array.isArray(input.messages) ? input.messages : null;
+    if (!messages) return null;
+    const plan = opts.plan && typeof opts.plan === "object" && Number.isFinite(Number(opts.plan.tailStart))
+      ? opts.plan : planCompaction(messages, opts);
+    const tailStart = Math.max(0, Math.min(messages.length, Math.floor(Number(plan.tailStart)) || 0));
+    const now = num(opts.now, Date.now(), 0, 4102444800000);
+    if (tailStart === 0) {
+      if (isConversation) return { ...deepCloneSafe(input), messages: deepCloneSafe(messages) };
+      return { messages: deepCloneSafe(messages), compaction: null, prunedToolOutputs: 0 };
+    }
+    const head = messages.slice(0, tailStart);
+    let prunedToolOutputs = head.filter((m) => m && m.role === "tool").length;
+    const tail = messages.slice(tailStart).map((message) => {
+      const copy = deepCloneSafe(message);
+      if (copy && copy.role === "tool" && typeof copy.content === "string" && copy.content.length > 4000) {
+        copy.content = truncateToolOutput(copy.content, { maxLines: 100, maxBytes: 4096 }).text;
+        prunedToolOutputs++;
+      }
+      return copy;
+    });
+    const summaryText = redactCodeSecrets(str(opts.summary, 50000)).trim() || "No summary text was provided.";
+    const checkpoint = {
+      id: typeof opts.checkpointId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(opts.checkpointId) ? opts.checkpointId : id("message"),
+      role: "system",
+      content: `[Context summary checkpoint — ${head.length} earlier message(s) were summarised; this summary is not the original text.]\n\n${summaryText}`,
+      createdAt: now,
+      status: "complete",
+      attachments: [],
+      compaction: { label: "summary-checkpoint", summarisedCount: head.length, idempotencyKey: str(plan.idempotencyKey, 200) }
+    };
+    const compaction = normalizeCompactionMeta({
+      compactedAt: now, summarisedCount: head.length, prunedToolOutputs,
+      tailCount: tail.length, summaryMessageId: checkpoint.id, idempotencyKey: plan.idempotencyKey
+    });
+    const nextMessages = [checkpoint, ...tail];
+    if (!isConversation) return { messages: nextMessages, compaction, prunedToolOutputs };
+    const tailBoundary = tail.length && Number.isFinite(Number(tail[0] && tail[0].createdAt)) ? Number(tail[0].createdAt) : null;
+    const keptToolOutputs = normalizeToolOutputs(input.toolOutputs)
+      .filter((entry) => tailBoundary !== null && entry.createdAt >= tailBoundary);
+    prunedToolOutputs += normalizeToolOutputs(input.toolOutputs).length - keptToolOutputs.length;
+    compaction.prunedToolOutputs = prunedToolOutputs;
+    const rest = deepCloneSafe({ ...input, messages: undefined, toolOutputs: undefined });
+    return { ...rest, messages: nextMessages, toolOutputs: keptToolOutputs, compaction, updatedAt: now };
+  }
+  function forkConversation(conversation, atMessageId, newId, now = Date.now()) {
+    if (!conversation || typeof conversation !== "object" || Array.isArray(conversation)) return null;
+    const messages = Array.isArray(conversation.messages) ? conversation.messages : [];
+    const index = atMessageId ? messages.findIndex((m) => m && m.id === atMessageId) : messages.length - 1;
+    if (index < 0) return null;
+    const at = num(now, Date.now(), 0, 4102444800000);
+    const title = str(conversation.title, 180, "Conversation") || "Conversation";
+    return {
+      id: typeof newId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(newId) ? newId : id("conversation"),
+      title: title.endsWith("(branch)") ? title : `${title} (branch)`.slice(0, 200),
+      agentId: str(conversation.agentId, 100),
+      folderId: str(conversation.folderId, 100),
+      parentId: str(conversation.id, 100),
+      forkedAtMessageId: str(messages[index] && messages[index].id, 100),
+      pinned: false,
+      archived: false,
+      archivedAt: 0,
+      compaction: normalizeCompactionMeta(deepCloneSafe(conversation.compaction)),
+      toolOutputs: normalizeToolOutputs(deepCloneSafe(conversation.toolOutputs)),
+      createdAt: at,
+      updatedAt: at,
+      messages: deepCloneSafe(messages.slice(0, index + 1))
+    };
+  }
+  // Staged revert: undo prepares a rollback (conversation boundary plus
+  // affected file paths) without destroying anything; redo cancels it;
+  // submitting a new prompt commits it.
+  class StagedRevert {
+    constructor(conversation, atMessageId, fileChanges = []) {
+      const messages = conversation && Array.isArray(conversation.messages) ? conversation.messages : [];
+      this.index = messages.findIndex((m) => m && m.id === atMessageId);
+      this.conversationId = conversation && typeof conversation.id === "string" ? conversation.id : null;
+      this.removedMessages = this.index >= 0 ? deepCloneSafe(messages.slice(this.index)) : [];
+      const firstUser = this.removedMessages.find((m) => m && m.role === "user");
+      this.prompt = firstUser && typeof firstUser.content === "string" ? firstUser.content : "";
+      const boundary = this.removedMessages.length && Number.isFinite(Number(this.removedMessages[0].createdAt))
+        ? Number(this.removedMessages[0].createdAt) : Infinity;
+      this.filePaths = [...new Set((Array.isArray(fileChanges) ? fileChanges : [])
+        .filter((c) => c && Number(c.at) >= boundary && typeof c.path === "string" && !c.path.includes("\0"))
+        .map((c) => c.path.slice(0, 1024)))].slice(0, 1000);
+      this.state = this.index >= 0 ? "staged" : "invalid";
+    }
+    cancel() { if (this.state === "staged") this.state = "cancelled"; return this.state; }
+    commit() {
+      if (this.state !== "staged") return null;
+      this.state = "committed";
+      return { conversationId: this.conversationId, keepMessages: this.index, filePaths: [...this.filePaths] };
+    }
+  }
+  // Child agents: fresh context, depth-capped, and a parent deny can never
+  // be widened by the child. Reports queue back to the parent as they arrive.
+  function planChildAgent(parent, specInput = {}) {
+    const spec = specInput && typeof specInput === "object" && !Array.isArray(specInput) ? specInput : {};
+    const parentObj = parent && typeof parent === "object" ? parent : {};
+    const depth = Math.max(0, Math.floor(Number(parentObj.depth)) || 0);
+    const rawMax = Number(spec.maxDepth ?? parentObj.maxDepth ?? parentObj.childAgentMaxDepth);
+    const maxDepth = Math.max(1, Math.min(4, Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : 1));
+    if (depth >= maxDepth) return { ok: false, reason: `Child-agent depth limit (${maxDepth}) reached.` };
+    const parentDenies = normalizePermissionRules(parentObj.rules ?? parentObj.permissionRules, 1000)
+      .filter((r) => r.effect === "deny");
+    const childRules = normalizePermissionRules(spec.rules ?? spec.permissionRules, 1000);
+    const rules = [...childRules, ...parentDenies].slice(0, 2000);
+    return {
+      ok: true,
+      child: {
+        agentId: str(spec.agentId, 128),
+        description: str(spec.description, 300),
+        prompt: str(spec.prompt, 100000),
+        depth: depth + 1,
+        maxDepth,
+        background: spec.background !== false,
+        // Parent denies are appended last, so last-match-wins keeps them final.
+        rules,
+        permissionRules: rules.map((rule) => ({ ...rule }))
+      }
+    };
+  }
+  class ChildReportQueue {
+    constructor(cap = 100) {
+      this.cap = Math.max(1, Math.min(1000, Math.floor(Number(cap)) || 100));
+      this.items = [];
+    }
+    push(report) {
+      const base = report && typeof report === "object" && !Array.isArray(report)
+        ? deepCloneSafe(report) : { message: String(report ?? "").slice(0, 20000) };
+      for (const key of ["message", "text", "summary"]) {
+        if (typeof base[key] === "string") base[key] = redactCodeSecrets(base[key].slice(0, 40000)).slice(0, 20000);
+      }
+      this.items.push({ at: Date.now(), ...base });
+      if (this.items.length > this.cap) this.items.splice(0, this.items.length - this.cap);
+      return this.items.length;
+    }
+    drain() { const out = this.items; this.items = []; return out; }
+    get size() { return this.items.length; }
+  }
+  function isPlainObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+  function cloneConfigValue(value, depth = 0) {
+    if (value === null || typeof value !== "object") return typeof value === "function" ? undefined : value;
+    if (depth > 20) return undefined;
+    if (Array.isArray(value)) return value.slice(0, 5000).map((item) => cloneConfigValue(item, depth + 1));
+    const out = {};
+    for (const [key, item] of Object.entries(value).slice(0, 500)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      const cloned = cloneConfigValue(item, depth + 1);
+      if (cloned !== undefined) out[key] = cloned;
+    }
+    return out;
+  }
+  // Layered config: later layers override earlier ones; plain objects merge
+  // deeply; arrays replace, except listed append keys (permission rules).
+  function mergeConfigLayers(layers, appendKeys = ["permissions", "permissionRules"]) {
+    const appends = new Set(Array.isArray(appendKeys) ? appendKeys.map(String) : []);
+    const merge = (base, next) => {
+      if (!isPlainObject(next)) return cloneConfigValue(next);
+      const out = isPlainObject(base) ? { ...base } : {};
+      for (const [key, value] of Object.entries(next).slice(0, 500)) {
+        if (key === "__proto__" || key === "constructor" || key === "prototype" || value === undefined) continue;
+        if (appends.has(key) && Array.isArray(value)) {
+          out[key] = [...(Array.isArray(out[key]) ? out[key] : []), ...cloneConfigValue(value)];
+        } else if (isPlainObject(value)) out[key] = merge(out[key], value);
+        else out[key] = cloneConfigValue(value);
+      }
+      return out;
+    };
+    return (Array.isArray(layers) ? layers : []).slice(0, 20)
+      .reduce((acc, layer) => merge(acc, isPlainObject(layer) ? layer : {}), {});
+  }
+  function configLayerOf(layer) {
+    if (!isPlainObject(layer)) return {};
+    const { config, ...rest } = layer;
+    const merged = { ...rest, ...(isPlainObject(config) ? config : {}) };
+    const permissions = [
+      ...(Array.isArray(merged.permissions) ? merged.permissions : []),
+      ...(Array.isArray(merged.permissionRules) ? merged.permissionRules : [])
+    ];
+    delete merged.permissionRules;
+    if (permissions.length || "permissions" in merged) merged.permissions = permissions;
+    return merged;
+  }
+  // Resolve global settings + agent rules + project config + session
+  // overrides. Permission rules and workspace roots append across layers;
+  // scalar session overrides win. Accepts either positional layers or one
+  // { settings, agent, project, session } object.
+  function resolveLayeredConfig(globalSettings, projectConfig, sessionOverrides) {
+    let layers;
+    if (isPlainObject(globalSettings) && projectConfig === undefined && sessionOverrides === undefined &&
+        ("settings" in globalSettings || "global" in globalSettings || "project" in globalSettings ||
+         "session" in globalSettings || "overrides" in globalSettings || "agent" in globalSettings)) {
+      layers = [
+        globalSettings.settings ?? globalSettings.global,
+        isPlainObject(globalSettings.agent)
+          ? { permissions: globalSettings.agent.permissionRules ?? globalSettings.agent.permissions } : null,
+        globalSettings.project,
+        globalSettings.session ?? globalSettings.overrides
+      ];
+    } else {
+      layers = [globalSettings, projectConfig, sessionOverrides];
+    }
+    const merged = mergeConfigLayers(layers.map(configLayerOf), ["permissions", "workspaceRoots"]);
+    const permissions = normalizePermissionRules(merged.permissions, 2000);
+    const rawDepth = Number(merged.childAgentMaxDepth);
+    return {
+      ...merged,
+      permissions,
+      permissionRules: permissions.map((rule) => ({ ...rule })),
+      workspaceRoots: normalizeWorkspaceRoots(merged.workspaceRoots, 200),
+      childAgentMaxDepth: Math.max(1, Math.min(4, Number.isFinite(rawDepth) && rawDepth > 0 ? Math.floor(rawDepth) : 1))
+    };
+  }
+  function parseCommandArgs(input) {
+    const text = String(input ?? "").slice(0, 100000);
+    const args = [];
+    let current = ""; let quote = ""; let started = false;
+    for (let i = 0; i < text.length && args.length < 64; i++) {
+      const c = text[i];
+      if (quote) {
+        if (c === "\\" && i + 1 < text.length && (text[i + 1] === quote || text[i + 1] === "\\")) {
+          current += text[i + 1]; i++;
+        } else if (c === quote) quote = "";
+        else current += c;
+        started = true;
+      } else if (c === '"' || c === "'") { quote = c; started = true; }
+      else if (/\s/.test(c)) {
+        if (started) { args.push(current.slice(0, 10000)); current = ""; started = false; }
+      } else { current += c; started = true; }
+    }
+    if (started && args.length < 64) args.push(current.slice(0, 10000));
+    return args;
+  }
+  // Expand a reusable command template. $ARGUMENTS is the raw remainder,
+  // $1..$n are parsed positions, and the highest position consumes the
+  // rest. Expansion is plain text only: argument text is inserted literally
+  // (never through a shell, and $-patterns in arguments stay literal).
+  function expandCommandTemplate(template, rawArgs = "") {
+    const text = String(template ?? "").slice(0, 50000);
+    const raw = String(rawArgs ?? "").slice(0, 10000);
+    const args = parseCommandArgs(raw);
+    const literalDollar = "\u0001";
+    const protectedText = text.replace(/\$\$/g, literalDollar);
+    const positions = [...protectedText.matchAll(/\$(\d{1,2})\b/g)].map((m) => Number(m[1]));
+    const highest = positions.length ? Math.max(...positions) : 0;
+    let out = protectedText.replace(/\$ARGUMENTS\b/g, () => raw);
+    out = out.replace(/\$(\d{1,2})\b/g, (_match, n) => {
+      const i = Number(n);
+      if (i === highest && highest > 0) return args.slice(i - 1).join(" ");
+      return args[i - 1] ?? "";
+    });
+    if (!/\$ARGUMENTS\b/.test(protectedText) && highest === 0 && raw.trim()) out = `${out}\n\n${raw.trim()}`;
+    return out.split(literalDollar).join("$");
+  }
+  function utf8ByteLength(text) {
+    let bytes = 0;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) { bytes += 4; i++; }
+      else bytes += 3;
+    }
+    return bytes;
+  }
+  function sliceByBytes(text, maxBytes, fromEnd = false) {
+    if (maxBytes <= 0) return "";
+    const chars = [...text];
+    const picked = [];
+    let bytes = 0;
+    const sequence = fromEnd ? chars.reverse() : chars;
+    for (const ch of sequence) {
+      const code = ch.codePointAt(0);
+      const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+      if (bytes + size > maxBytes) break;
+      bytes += size; picked.push(ch);
+    }
+    return (fromEnd ? picked.reverse() : picked).join("");
+  }
+  function truncateToolOutput(text, options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
+    const maxLines = Math.max(10, Math.min(10000, Math.floor(Number(opts.maxLines)) || 400));
+    const maxBytes = Math.max(1024, Math.min(1048576, Math.floor(Number(opts.maxBytes)) || 65536));
+    const rawText = String(text ?? "");
+    const originalBytes = utf8ByteLength(rawText);
+    let originalLines = rawText ? 1 : 0;
+    for (let i = 0; i < rawText.length; i++) if (rawText.charCodeAt(i) === 10) originalLines++;
+    let boundedRaw = rawText;
+    let truncated = false;
+    const redactLimit = Math.max(262144, maxBytes * 2);
+    if (rawText.length > redactLimit) {
+      boundedRaw = `${rawText.slice(0, Math.floor(redactLimit * 0.65))}\n… [output truncated] …\n${rawText.slice(-Math.floor(redactLimit * 0.35))}`;
+      truncated = true;
+    }
+    let s = redactCodeSecrets(boundedRaw);
+    if (originalBytes > maxBytes) {
+      const marker = "\n… [output truncated] …\n";
+      const budget = Math.max(0, maxBytes - utf8ByteLength(marker));
+      const head = sliceByBytes(s, Math.floor(budget * 0.65));
+      const tail = sliceByBytes(s, budget - utf8ByteLength(head), true);
+      s = `${head}${marker}${tail}`;
+      truncated = true;
+    }
+    const lines = s.split("\n");
+    if (lines.length > maxLines) {
+      const keepHead = Math.ceil(maxLines * 0.7);
+      const keepTail = Math.max(0, maxLines - keepHead);
+      s = [...lines.slice(0, keepHead), `… [${lines.length - maxLines} lines omitted] …`,
+        ...(keepTail ? lines.slice(-keepTail) : [])].join("\n");
+      truncated = true;
+      if (utf8ByteLength(s) > maxBytes) {
+        const marker = "\n… [output truncated] …\n";
+        const budget = Math.max(0, maxBytes - utf8ByteLength(marker));
+        s = `${sliceByBytes(s, Math.floor(budget * 0.65))}${marker}${sliceByBytes(s, Math.ceil(budget * 0.35), true)}`;
+      }
+    }
+    return {
+      text: s, truncated, lines: originalLines,
+      outputLines: s ? s.split("\n").length : 0,
+      originalBytes, bytes: utf8ByteLength(s)
+    };
+  }
+  function summariseDiagnostics(diagnostics, cap = 50) {
+    const list = Array.isArray(diagnostics) ? diagnostics : [];
+    const fileCap = Math.max(0, Math.min(500, Math.floor(Number(cap)) || 0)) || 50;
+    const counts = { error: 0, warning: 0, info: 0, hint: 0 };
+    const byFile = new Map();
+    for (const d of list.slice(0, 5000)) {
+      const severity = d && ["error", "warning", "info", "hint"].includes(d.severity) ? d.severity : "info";
+      counts[severity]++;
+      const file = String((d && d.file) ?? "unknown").slice(0, 512) || "unknown";
+      if (!byFile.has(file)) byFile.set(file, []);
+      if (byFile.get(file).length < 10) {
+        byFile.get(file).push({
+          severity,
+          line: Number(d && d.line) || null,
+          message: redactCodeSecrets(String((d && d.message) ?? "").slice(0, 5000)).slice(0, 500)
+        });
+      }
+    }
+    return {
+      counts,
+      total: list.length,
+      processed: Math.min(list.length, 5000),
+      truncated: list.length > 5000,
+      files: [...byFile.entries()].slice(0, fileCap).map(([file, items]) => ({ file, items })),
+      clean: counts.error === 0 && counts.warning === 0
+    };
+  }
+  const READ_ONLY_BUILTIN_TOOLS = new Set(["calculator", "current_datetime", "date_time", "text_transform", "search_memory", "search_knowledge"]);
+  function toolCallParts(call) {
+    const source = call && typeof call === "object" ? call : {};
+    const fn = source.function && typeof source.function === "object" ? source.function : {};
+    const name = str(source.name ?? source.tool ?? fn.name, 128).trim();
+    let args = null;
+    for (const candidate of [source.arguments, source.input, source.args, source.parameters, fn.arguments]) {
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) { args = candidate; break; }
+      if (typeof candidate === "string" && candidate.trim()) {
+        try { const parsed = JSON.parse(candidate); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed; } catch { /* keep raw text */ }
+        if (args) break;
+      }
+    }
+    if (!args) {
+      const text = str(source.argumentsText ?? fn.argumentsText, 100000).trim();
+      if (text) {
+        try { const parsed = JSON.parse(text); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed; } catch { /* keep raw text */ }
+      }
+    }
+    const argsText = str(source.argumentsText ?? fn.argumentsText ??
+      (typeof source.arguments === "string" ? source.arguments : ""), 100000) ||
+      (args ? stableStringify(args).slice(0, 20000) : "");
+    return { name, args: args || {}, argsText };
+  }
+  function findArgString(args, keys) {
+    const queue = [{ value: args, depth: 0 }];
+    const seen = new Set();
+    while (queue.length) {
+      const { value, depth } = queue.shift();
+      if (!value || typeof value !== "object" || seen.has(value)) continue;
+      seen.add(value);
+      for (const key of keys) {
+        if (typeof value[key] === "string" && value[key].trim()) return value[key].trim();
+      }
+      if (depth < 2) {
+        for (const item of Object.values(value).slice(0, 50)) {
+          if (item && typeof item === "object") queue.push({ value: item, depth: depth + 1 });
+        }
+      }
+    }
+    return "";
+  }
+  function extractSecretPaths(text) {
+    const found = [];
+    for (const token of String(text ?? "").slice(0, 20000).split(/[\s"'`;,|&<>(){}\[\]]+/)) {
+      const cleaned = token.replace(/^[=:\-]+/, "").replace(/[.:]+$/, "");
+      if (cleaned && cleaned.length <= 1024 && isSecretResource(cleaned) && !found.includes(cleaned)) found.push(cleaned);
+      if (found.length >= 10) break;
+    }
+    return found;
+  }
+  function toolActionResource(call, isMcp = false) {
+    const { name, args, argsText } = toolCallParts(call);
+    const lower = name.toLowerCase();
+    const path = findArgString(args, ["path", "file", "filePath", "filepath", "filename", "fileName", "directory", "dir", "folder", "cwd"]);
+    const command = findArgString(args, ["command", "cmd", "script", "shellCommand"]);
+    const url = findArgString(args, ["url", "uri", "endpoint", "href"]);
+    const query = findArgString(args, ["query", "search", "keyword", "pattern"]);
+    const text = findArgString(args, ["text", "title", "expression", "content", "message", "prompt", "input"]);
+    const hasContent = Boolean(findArgString(args, ["content", "body", "newText", "replacement", "data"]));
+    const actions = [];
+    const addAction = (action) => { if (!actions.includes(action)) actions.push(action); };
+    if (/(^|[_-])(shell|exec|execute|terminal|bash|zsh|powershell|cmd|run[_-]?command|command)([_-]|$)/.test(lower) ||
+        (command && /(^|[_-])(run|exec|execute|shell)([_-]|$)/.test(lower))) addAction("shell");
+    if (/(^|[_-])(delete|remove|destroy|drop|truncate|unlink|rmdir)([_-]|$)/.test(lower)) addAction("edit");
+    else if (/(^|[_-])(write|edit|create|update|save|move|rename|patch|apply|append|insert|upload)([_-]|$)/.test(lower) ||
+        (path && hasContent)) addAction("edit");
+    if (url || /(^|[_-])(fetch|http|https|request|download|web|browse|get[_-]?url)([_-]|$)/.test(lower)) addAction("network");
+    if (/(^|[_-])(read|get|list|search|find|view|open|load|stat|exists|show|inspect|grep|glob)([_-]|$)/.test(lower) ||
+        READ_ONLY_BUILTIN_TOOLS.has(lower) || (path && !actions.length) || (query && !actions.length)) addAction("read");
+    if (isMcp) addAction("mcp");
+    if (!actions.length) addAction(isMcp ? "mcp" : "tool");
+    const action = actions[0];
+    let resource = ""; let resourceKind = "name";
+    const pick = (value, kind) => { if (value && !resource) { resource = value; resourceKind = kind; } };
+    if (action === "shell") { pick(command, "command"); pick(path, "path"); }
+    else if (action === "network") { pick(url, "url"); pick(path, "path"); }
+    else { pick(path, "path"); pick(command, "command"); pick(url, "url"); }
+    pick(query, "query"); pick(text, "text"); pick(name, "name");
+    if (!resource) { resource = name || "*"; resourceKind = "name"; }
+    resource = redactCodeSecrets(resource.slice(0, 8192)).slice(0, 1024);
+    const controlAction = ["browser_control", "computer_control"].includes(lower) ? str(args.action, 80) : "";
+    const controlSensitive = ["screenshot", "click", "type", "key", "close_tab", "open_external", "launch_app", "mouse_move", "mouse_click", "mouse_scroll", "clipboard_read", "clipboard_write", "file_write", "file_open", "focus_agentforge"].includes(controlAction);
+    const highRisk = Boolean(isMcp) || controlSensitive ||
+      /delete|remove|destroy|drop|truncate|secret|password|token|private[_-]?key|publish|payment|transfer/i.test(`${name} ${argsText.slice(0, 20000)}`);
+    return {
+      action, actions, resource, resourceKind, name,
+      readOnly: !isMcp && (READ_ONLY_BUILTIN_TOOLS.has(lower) || (controlAction && ["status", "tabs", "inspect", "capabilities", "windows"].includes(controlAction))),
+      highRisk,
+      secretPaths: extractSecretPaths(`${resource} ${argsText}`)
+    };
+  }
+  function permissionDecisionForTool(input = {}) {
+    const opts = input && typeof input === "object" ? input : {};
+    const mode = ["plan", "ask", "auto", "full"].includes(opts.mode) ? opts.mode : "ask";
+    const isMcp = Boolean(opts.isMcp);
+    const extracted = toolActionResource(opts.call, isMcp);
+    const { action: ruleAction, actions, resource, resourceKind, name } = extracted;
+    const parentDenies = normalizePermissionRules(opts.parentRules, 1000).filter((r) => r.effect === "deny");
+    const combined = [...normalizePermissionRules(opts.rules, 1000), ...parentDenies];
+    const roots = normalizeWorkspaceRoots(opts.workspaceRoots, 200);
+    const ledger = opts.ledger && typeof opts.ledger === "object" &&
+      typeof opts.ledger.decide === "function" ? opts.ledger : null;
+    // External boundary: a path resource, or an absolute path named inside
+    // a shell command, outside every configured workspace root.
+    let externalPath = "";
+    if (roots.length && resourceKind === "path" && !isInsideRoots(resource, roots)) externalPath = resource;
+    if (roots.length && !externalPath && resourceKind === "command") {
+      for (const token of resource.split(/[\s"'`;,|&<>()]+/)) {
+        const cleaned = token.replace(/^[=:\-]+/, "");
+        if (/^(\/|[A-Za-z]:[\/\\]|~\/|\.\.\/)/.test(cleaned) && cleaned.length > 1 && !isInsideRoots(cleaned, roots)) {
+          externalPath = cleaned; break;
+        }
+      }
+    }
+    const external = Boolean(externalPath);
+    const finish = (action, reason) => ({ action, reason, resource, ruleAction, external, name, resourceKind });
+    if (mode === "plan") return finish("deny", "Plan mode is read-only; tools and side effects are disabled.");
+    const evaluations = actions.map((candidate) => ({
+      candidate,
+      resource: candidate === "mcp" ? (name || resource) : resource,
+      ...evaluatePermission(combined, candidate, candidate === "mcp" ? (name || resource) : resource, "ask")
+    }));
+    const denyEval = evaluations.find((entry) => entry.effect === "deny" && entry.rule && entry.rule.effect === "deny");
+    if (denyEval) return finish("deny", denyEval.reason);
+    const secretEval = evaluations.find((entry) => entry.effect === "deny" && entry.secret);
+    const exactAllowRule = (secretPath) => combined.some((rule) =>
+      rule.effect === "allow" && rule.resource === secretPath &&
+      (rule.action === "*" || actions.includes(rule.action) || rule.action === "external_directory"));
+    const ledgerExactAllow = (secretPath) => Boolean(ledger && typeof ledger.savedRules === "function" &&
+      ledger.savedRules().some((rule) => rule.effect === "allow" && rule.resource === secretPath &&
+        (rule.action === "*" || actions.includes(rule.action) || rule.action === "external_directory")));
+    if (secretEval && !exactAllowRule(resource) && !ledgerExactAllow(resource) &&
+        !(extracted.secretPaths.length &&
+          extracted.secretPaths.every((secretPath) => exactAllowRule(secretPath) || ledgerExactAllow(secretPath)))) {
+      return finish("deny", secretEval.reason);
+    }
+    if (extracted.secretPaths.length && resourceKind !== "path") {
+      const unapproved = extracted.secretPaths.filter((secretPath) =>
+        secretPath !== resource && !exactAllowRule(secretPath) && !ledgerExactAllow(secretPath));
+      if (unapproved.length) {
+        return finish("deny", "Secret-looking resource is protected by default.");
+      }
+    }
+    // External-directory effect is combined most-restrictively with the
+    // tool's own effect; Full Access never overrides an external ask/deny.
+    let externalEffect = "allow"; let externalReason = ""; let externalBoundary = null;
+    if (external) {
+      const decision = externalDirectoryDecision(externalPath, roots, combined);
+      externalEffect = decision.effect; externalReason = decision.reason; externalBoundary = decision.boundary;
+      if (externalEffect === "deny") return finish("deny", externalReason);
+      if (externalEffect === "ask" && ledger && typeof ledger.savedRules === "function") {
+        const saved = evaluatePermission(ledger.savedRules(), "external_directory", externalBoundary || externalPath, "ask");
+        const savedExact = evaluatePermission(ledger.savedRules(), "external_directory", externalPath, "ask");
+        if (saved.effect === "allow" || savedExact.effect === "allow") externalEffect = "allow";
+      }
+    }
+    const explicit = evaluations.filter((entry) => entry.rule);
+    let effect; let reason;
+    if (explicit.some((entry) => entry.effect === "ask")) {
+      effect = "ask";
+      reason = explicit.find((entry) => entry.effect === "ask").reason;
+    } else if (explicit.length && explicit.every((entry) => entry.effect === "allow")) {
+      effect = "allow";
+      reason = explicit[0].reason;
+    } else if (mode === "auto" && (extracted.readOnly || (ruleAction === "read" && !isMcp && !extracted.highRisk))) {
+      effect = "allow";
+      reason = "Read-only tool auto-approved in Auto / Safe mode.";
+    } else if (mode === "full" && !extracted.highRisk && !isMcp) {
+      effect = "allow";
+      reason = "Ordinary action auto-approved in Full Access mode.";
+    } else {
+      effect = "ask";
+      reason = extracted.highRisk
+        ? "High-risk, destructive, secret, or external action requires confirmation."
+        : "Approval required in Ask mode.";
+    }
+    if (effect === "ask" && externalEffect !== "ask" && ledger) {
+      // Saved approvals first; a one-time approval is consumed only when it
+      // actually turns this decision into an allow.
+      if (typeof ledger.savedRules === "function") {
+        for (const entry of evaluations) {
+          const saved = evaluatePermission(ledger.savedRules(), entry.candidate, entry.resource, "ask");
+          if (saved.effect === "allow" && !(saved.secret && saved.rule && saved.rule.resource !== entry.resource)) {
+            effect = "allow"; reason = "Saved approval for this session."; break;
+          }
+        }
+      }
+      if (effect === "ask" && typeof ledger.consumeOnce === "function") {
+        for (const entry of evaluations) {
+          if (ledger.consumeOnce(entry.candidate, entry.resource)) {
+            effect = "allow"; reason = "One-time approval consumed."; break;
+          }
+        }
+      }
+    }
+    if (externalEffect === "ask") {
+      if (effect === "allow" && ledger && typeof ledger.consumeOnce === "function" &&
+          (ledger.consumeOnce("external_directory", externalBoundary || externalPath) ||
+           ledger.consumeOnce("external_directory", externalPath))) {
+        return finish("allow", "One-time approval consumed for the external directory.");
+      }
+      return finish("ask", externalReason || "Path is outside the active workspace; approval required.");
+    }
+    return finish(effect, reason);
+  }
+  const PERMISSION_MODES = Object.freeze({
+    plan: { id: "plan", label: "Plan", description: "Read-only planning. No tools or side effects." },
+    ask: { id: "ask", label: "Ask", description: "Approve every tool, file, network, or external action." },
+    auto: { id: "auto", label: "Auto / Safe", description: "Auto-approve read-only built-in tools; ask for everything else." },
+    full: { id: "full", label: "Full Access", description: "Explicit opt-in. Auto-approve ordinary actions; still confirm destructive, secret, or external high-risk actions." }
+  });
+  function permissionModeFor(agent, settings) {
+    if (agent && ["plan", "ask", "auto", "full"].includes(agent.permissionMode)) return agent.permissionMode;
+    return settings && ["plan", "ask", "auto", "full"].includes(settings.permissionMode) ? settings.permissionMode : "ask";
+  }
+  function toolPermissionDecision(mode, call, isMcp = false) {
+    const decision = permissionDecisionForTool({ mode, call, isMcp });
+    return { action: decision.action, reason: decision.reason };
+  }
+  function aggregateUsage(events, now = Date.now()) {
+    const clean = Array.isArray(events) ? events : [];
+    const day = 86400000;
+    const periods = { daily: now - day, weekly: now - 7 * day, monthly: now - 30 * day };
+    const blank = () => ({ requests: 0, tokens: 0, promptTokens: 0, inputTokens: 0, completionTokens: 0, outputTokens: 0,
+      reasoningTokens: 0, cachedTokens: 0, toolCalls: 0, durationMs: 0, estimatedCost: 0, inputTruncated: 0 });
+    const add = (target, event) => {
+      target.requests++;
+      target.tokens += event.tokens || 0;
+      target.promptTokens += event.promptTokens ?? event.inputTokens ?? 0;
+      target.inputTokens += event.inputTokens ?? event.promptTokens ?? 0;
+      target.completionTokens += event.completionTokens ?? event.outputTokens ?? 0;
+      target.outputTokens += event.outputTokens ?? event.completionTokens ?? 0;
+      target.reasoningTokens += event.reasoningTokens || 0;
+      target.cachedTokens += event.cachedTokens || 0;
+      target.toolCalls += event.toolCalls || 0;
+      target.durationMs += event.durationMs || 0;
+      target.estimatedCost += event.estimatedCost || 0;
+      if (event.inputTruncated) target.inputTruncated++;
+      return target;
+    };
+    const result = {};
+    for (const [name, since] of Object.entries(periods)) {
+      result[name] = clean.filter((event) => event.at >= since).reduce(add, blank());
+    }
+    const group = (key) => {
+      const map = {};
+      for (const event of clean) {
+        const name = event[key] || "Unknown";
+        if (!map[name]) map[name] = blank();
+        add(map[name], event);
+      }
+      return map;
+    };
+    result.byProvider = group("provider"); result.byModel = group("model"); result.byAgent = group("agent");
+    result.byIntensity = group("intensity"); result.byProtocol = group("protocol");
+    result.bySkill = {};
+    for (const event of clean) for (const skill of event.skills || []) {
+      if (!result.bySkill[skill]) result.bySkill[skill] = blank();
+      add(result.bySkill[skill], event);
+    }
+    return result;
+  }
+  function resolveRunPlan(rawState, agent, provider, prompt = "", intensity = "balanced") {
+    const clean = normalizeSkillsState(rawState);
+    const profile = WORK_INTENSITIES[normalizeIntensity(intensity)];
+    const reasoning = reasoningPlan(provider, profile.id);
+    const promptText = str(prompt, 20000).toLowerCase();
+    const skills = activeSkillsForAgent(clean, agent && agent.id).filter((skill) => {
+      const id = skill.manifest.id;
+      const explicit = promptText.includes(id) || promptText.includes(skill.manifest.displayName.toLowerCase());
+      if (clean.permissionPolicy[id] === "deny" && !explicit) return false;
+      if (clean.autoInvoke[id] === false && !explicit) return false;
+      return true;
+    });
+    const permissions = [...new Set(skills.flatMap((skill) => skill.manifest.permissions))].sort();
+    return {
+      intensity: profile.id, profile, reasoning, skillIds: skills.map((skill) => skill.manifest.id),
+      permissions, permissionPolicy: Object.fromEntries(skills.map((skill) => [skill.manifest.id, clean.permissionPolicy[skill.manifest.id] || "ask"])),
+      scopes: Object.fromEntries(skills.map((skill) => [skill.manifest.id, clean.scope[skill.manifest.id] || "global"])),
+      budgets: { maxTokensCap: profile.maxTokensCap, toolRounds: profile.toolRounds, timeoutMs: profile.timeoutMs, parallelAgents: profile.parallelAgents, verification: profile.verification },
+      costWarning: profile.costWarning || "", audit: { at: new Date().toISOString(), agentId: agent ? agent.id : "", providerId: provider ? provider.id : "", model: provider ? provider.model : "", nativeReasoning: reasoning.native }
+    };
+  }
+  function skillPromptForAgent(rawState, agentId, prompt, intensity = "balanced") {
+    const clean = normalizeSkillsState(rawState);
+    const promptText = str(prompt, 20000).toLowerCase();
+    const active = activeSkillsForAgent(clean, agentId).filter((skill) => {
+      const id = skill.manifest.id;
+      const explicit = promptText.includes(id) || promptText.includes(skill.manifest.displayName.toLowerCase());
+      if (clean.permissionPolicy[id] === "deny" && !explicit) return false;
+      if (clean.autoInvoke[id] === false && !explicit) return false;
+      return true;
+    });
+    if (!active.length) return { text: "", skillIds: [] };
+    const query = tokens(prompt);
+    const scored = active.map((skill) => {
+      const m = skill.manifest;
+      const haystack = `${m.displayName} ${m.description} ${m.category} ${m.tags.join(" ")} ${m.triggers.join(" ")}`.toLowerCase();
+      return { skill, score: query.reduce((sum, token) => sum + (haystack.includes(token) ? 1 : 0), 0) };
+    }).sort((a, b) => b.score - a.score || a.skill.manifest.displayName.localeCompare(b.skill.manifest.displayName));
+    const fullLimit = intensity === "eco" ? 2 : intensity === "max" ? 8 : intensity === "deep" ? 5 : 3;
+    const charLimit = intensity === "eco" ? 12000 : intensity === "max" ? 60000 : intensity === "deep" ? 40000 : 24000;
+    let text = "\n\nActive AgentForge skills (declarative instructions only; tool approval still applies):";
+    const used = [];
+    for (const { skill, score } of scored) {
+      const m = skill.manifest;
+      const block = used.length < fullLimit && (score > 0 || used.length < 2)
+        ? `\n\n## Skill: ${m.displayName} v${m.version}\n${skill.instructions}`
+        : `\n\n## Skill available: ${m.displayName} v${m.version}\n${m.description}`;
+      if (text.length + block.length > charLimit) continue;
+      text += block; used.push(m.id);
+    }
+    return { text, skillIds: used };
+  }
+
+  const WORK_INTENSITIES = Object.freeze({
+    eco: { id: "eco", label: "Eco", description: "Fast, low-cost answers with small budgets.", maxTokensCap: 1024, toolRounds: 2, timeoutMs: 45000, parallelAgents: 1, verification: "basic", costWarning: "" },
+    balanced: { id: "balanced", label: "Balanced", description: "Everyday quality, speed, and cost.", maxTokensCap: 4096, toolRounds: 6, timeoutMs: 120000, parallelAgents: 2, verification: "standard", costWarning: "" },
+    deep: { id: "deep", label: "Deep", description: "More reasoning, tools, and verification for hard work.", maxTokensCap: 8192, toolRounds: 10, timeoutMs: 300000, parallelAgents: 3, verification: "deep", costWarning: "Deep can use more tokens and time than Balanced." },
+    max: { id: "max", label: "Max", description: "Maximum effort and verification. Slowest and most expensive.", maxTokensCap: 16384, toolRounds: 16, timeoutMs: 600000, parallelAgents: 4, verification: "maximum", costWarning: "Max can be slow and expensive. Use it for difficult, high-value work." }
+  });
+  function normalizeIntensity(value, fallback = "balanced") { return WORK_INTENSITIES[value] ? value : fallback; }
+  function providerPreset(provider) {
+    if (!provider) return null;
+    return PROVIDER_PRESETS.find((preset) => preset.id === provider.presetId) || null;
+  }
+  function providerCapabilities(provider) {
+    const clean = provider && provider.protocol ? provider : normalizeProvider(provider || { type: "demo" });
+    const preset = providerPreset(clean);
+    const protocol = clean && clean.type !== "demo" ? normalizeProtocol(clean.protocol, preset ? preset.protocol : "openai-compatible") : "";
+    const adapter = clean && clean.adapter ? clean.adapter : protocol ? protocolInfo(protocol).adapter : "openai-chat";
+    const capabilities = preset ? [...preset.capabilities] : adapter === "ollama" ? ["chat", "streaming", "tools", "embeddings"] : ["chat", "streaming", "tools"];
+    const modelDiscovery = clean && clean.type === "demo" ? false
+      : adapter === "bedrock-converse" || adapter === "cohere-chat" ? false
+      : preset && clean.presetId !== "custom-openai" && protocol === preset.protocol ? preset.modelDiscovery
+      : true;
+    return { adapter, protocol, protocolLabel: protocol ? protocolInfo(protocol).label : "Offline Demo",
+      presetId: preset ? preset.id : clean && clean.presetId || "custom-openai",
+      label: preset ? preset.label : "Custom provider",
+      capabilities, modelDiscovery,
+      setupRequired: adapter === "bedrock-converse" ? "AWS SigV4 signing is not available in the browser/Android shell. Use a compatible gateway or the Windows bridge when available." : "" };
+  }
+  function reasoningPlan(provider, intensityValue) {
+    const intensity = WORK_INTENSITIES[normalizeIntensity(intensityValue)];
+    const model = str(provider && provider.model, 200).toLowerCase();
+    const presetId = provider && provider.presetId || "";
+    const adapter = providerCapabilities(provider).adapter;
+    const plan = { intensity: intensity.id, native: false, supported: false, label: "Budget fallback", patch: {}, maxTokensCap: intensity.maxTokensCap,
+      toolRounds: intensity.toolRounds, timeoutMs: intensity.timeoutMs, parallelAgents: intensity.parallelAgents, verification: intensity.verification,
+      costWarning: intensity.costWarning, note: "Native reasoning control is not known for this provider/model, so AgentForge only adjusts token, tool, time, and verification budgets." };
+    const effort = { eco: "low", balanced: "medium", deep: "high", max: "high" }[intensity.id];
+    const native = (label, patch, note) => ({ ...plan, native: true, supported: true, label, patch, note });
+    if (!provider || provider.type === "demo") return { ...plan, label: "Demo budget", note: "Demo mode has no model reasoning control; intensity only changes local budgets and verification wording." };
+    if (adapter === "anthropic-messages") {
+      if (/claude-(opus|sonnet|haiku)-5|claude-5/.test(model)) return native("Adaptive effort", { thinking: { type: "adaptive" }, output_config: { effort: intensity.id === "max" ? "max" : effort } }, "Adaptive thinking effort is sent for this model family.");
+      if (/claude-(opus|sonnet|haiku)-4|claude-3-7/.test(model)) {
+        const budget = { eco: 1024, balanced: 4096, deep: 8192, max: 16384 }[intensity.id];
+        return native("Thinking budget", { thinking: { type: "enabled", budget_tokens: budget } }, `Thinking budget: ${budget} tokens, capped inside your maximum output tokens.`);
+      }
+      return plan;
+    }
+    if (adapter === "gemini-generate-content") {
+      if (/gemini-3/.test(model)) return native("Thinking level", { generationConfig: { thinkingConfig: { thinkingLevel: effort } } }, "Thinking level is sent for this model family.");
+      if (/gemini-2\.5/.test(model)) {
+        const budget = { eco: 1024, balanced: 4096, deep: 8192, max: 16384 }[intensity.id];
+        return native("Thinking budget", { generationConfig: { thinkingConfig: { thinkingBudget: budget } } }, `Thinking budget: ${budget} tokens.`);
+      }
+      return plan;
+    }
+    if (adapter === "ollama") {
+      if (/qwen3|deepseek-r1|gpt-oss|magistral|thinking/.test(model)) return native("Thinking on/off", { think: intensity.id !== "eco" }, "This local model family exposes thinking on/off, not effort levels.");
+      return plan;
+    }
+    if (adapter === "bedrock-converse") return { ...plan, label: "Setup required", note: providerCapabilities(provider).setupRequired };
+    if (presetId === "deepseek" && /reasoner|deepseek-v4|thinking/.test(model)) {
+      if (intensity.id === "deep") return native("Reasoning effort", { reasoning_effort: "high" }, "High reasoning effort is sent for this model.");
+      if (intensity.id === "max") return native("Reasoning effort", { reasoning_effort: "max" }, "Maximum reasoning effort is sent for this model.");
+      return { ...plan, note: "This model does not expose a lower effort level here, so Eco/Balanced only reduce local budgets." };
+    }
+    if (presetId === "xai" && /grok-4|grok-3-mini/.test(model)) return native("Reasoning effort", { reasoning_effort: intensity.id === "eco" || intensity.id === "balanced" ? "low" : "high" }, "Low/high reasoning effort is sent for this model family.");
+    if (presetId === "groq" && /gpt-oss|qwen3|deepseek-r1/.test(model)) return native("Reasoning effort", { reasoning_effort: effort }, "Reasoning effort is sent for this model family.");
+    if (presetId === "openrouter" && /(gpt-5|o1|o3|o4|claude|gemini-2\.5|gemini-3|deepseek-r1|qwen3|thinking)/.test(model)) return native("Gateway reasoning", { reasoning: { effort } }, "Gateway reasoning effort is sent because the selected model name indicates reasoning support.");
+    if ((["openai", "azure-openai"].includes(presetId) || ["openai-chat", "openai-responses"].includes(adapter)) && /(gpt-5|gpt-[6-9]|(^|[-/])o1|(^|[-/])o3|(^|[-/])o4|codex)/.test(model)) {
+      const maxEffort = /gpt-5\.[2-9]|gpt-[6-9]/.test(model) ? "xhigh" : "high";
+      const value = intensity.id === "max" ? maxEffort : effort;
+      return native("Reasoning effort", adapter === "openai-responses" ? { reasoning: { effort: value } } : { reasoning_effort: value }, "Reasoning effort is sent for this model family.");
+    }
+    return plan;
+  }
+  function toolDefinitionsForAdapter(tools, adapter) {
+    const list = Array.isArray(tools) ? tools : [];
+    const plain = list.map((tool) => {
+      const fn = tool && tool.function ? tool.function : tool;
+      return { name: str(fn && fn.name, 128), description: str(fn && fn.description, 2000), parameters: fn && fn.parameters && typeof fn.parameters === "object" ? fn.parameters : { type: "object" } };
+    }).filter((tool) => tool.name);
+    if (adapter === "anthropic-messages") return plain.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters }));
+    if (adapter === "gemini-generate-content") return plain.length ? [{ functionDeclarations: plain.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }] : [];
+    if (adapter === "bedrock-converse") return plain.map((tool) => ({ toolSpec: { name: tool.name, description: tool.description, inputSchema: { json: tool.parameters } } }));
+    if (adapter === "openai-responses") return plain.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters }));
+    return plain.map((tool) => ({ type: "function", function: tool }));
+  }
+  function estimateMessageTokens(message) {
+    if (!message || typeof message !== "object") return 4;
+    let text = typeof message.content === "string" ? message.content : JSON.stringify(message.content || "");
+    if (Array.isArray(message.tool_calls)) text += JSON.stringify(message.tool_calls);
+    if (message.name) text += message.name;
+    if (message.tool_call_id || message.toolCallId) text += message.tool_call_id || message.toolCallId;
+    let attachmentTokens = 0;
+    if (Array.isArray(message.attachments)) {
+      text += attachmentContextText(message.attachments);
+      attachmentTokens = message.attachments.reduce((sum, attachment) => sum + (attachment.kind === "image" && attachment.previewDataUrl ? 1000 : 0), 0);
+    }
+    return 4 + estimateTokens(text) + attachmentTokens;
+  }
+  function estimateToolTokens(tools) {
+    return (Array.isArray(tools) ? tools : []).reduce((sum, tool) => sum + 8 + estimateTokens(JSON.stringify(tool || {})), 0);
+  }
+  function applyInputTokenBudget(messages, tools, limitValue) {
+    const limit = tokenLimitValue(limitValue, "input", TOKEN_LIMITS.input.defaultValue);
+    const sourceMessages = (Array.isArray(messages) ? messages : []).map((message) => ({ ...message }));
+    const sourceTools = Array.isArray(tools) ? [...tools] : [];
+    const originalEstimatedInputTokens = sourceMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) + estimateToolTokens(sourceTools);
+    let keptTools = [...sourceTools];
+    let droppedTools = 0;
+    const totalFor = (rows, toolRows = keptTools) => rows.reduce((sum, message) => sum + estimateMessageTokens(message), 0) + estimateToolTokens(toolRows);
+    if (originalEstimatedInputTokens <= limit) {
+      return { messages: sourceMessages, tools: keptTools, limit, originalEstimatedInputTokens,
+        estimatedInputTokens: originalEstimatedInputTokens, truncated: false, droppedMessages: 0, droppedTools: 0, warning: "" };
+    }
+    /* Group an assistant tool-call message with its tool results so budget
+       trimming never orphans a call or a result. System messages and the
+       final unit are preserved as long as possible. */
+    const systemMessages = sourceMessages.filter((message) => message.role === "system");
+    const rest = sourceMessages.filter((message) => message.role !== "system");
+    const units = [];
+    for (let i = 0; i < rest.length; i++) {
+      const unit = [rest[i]];
+      if (rest[i].role === "assistant" && Array.isArray(rest[i].tool_calls) && rest[i].tool_calls.length) {
+        while (i + 1 < rest.length && rest[i + 1].role === "tool") unit.push(rest[++i]);
+      }
+      units.push(unit);
+    }
+    let droppedMessages = 0;
+    while (units.length > 1 && totalFor([...systemMessages, ...units.flat()]) > limit) {
+      droppedMessages += units.shift().length;
+    }
+    let rows = [...systemMessages, ...units.flat()];
+    const marker = "\n\n[AgentForge truncated older input to fit the configured input context token limit.]";
+    const truncateText = (message, allowedTokens) => {
+      const copy = { ...message };
+      const overhead = 4 + estimateTokens(marker);
+      const maxChars = Math.max(0, (allowedTokens - overhead) * 4);
+      const content = typeof copy.content === "string" ? copy.content : "";
+      if (content.length > maxChars) copy.content = content.slice(0, maxChars) + marker;
+      if (Array.isArray(copy.attachments)) {
+        copy.attachments = copy.attachments.map((attachment) => ({
+          ...attachment,
+          extractedText: attachment.extractedText && attachment.extractedText.length > maxChars
+            ? attachment.extractedText.slice(0, maxChars) + marker : attachment.extractedText
+        }));
+      }
+      if (Array.isArray(copy.tool_calls)) {
+        copy.tool_calls = copy.tool_calls.map((call) => {
+          const fn = call && call.function ? call.function : {};
+          const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {});
+          return { ...call, function: { ...fn, arguments: args.length > 2000 ? args.slice(0, 2000) : args } };
+        });
+      }
+      return copy;
+    };
+    if (totalFor(rows) > limit) {
+      /* First shrink system text, then the final unit, keeping a clear
+         marker. Tool definitions are dropped only as a last resort. */
+      const nonSystemTokens = rows.filter((m) => m.role !== "system").reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+      const systemBudget = Math.max(32, limit - nonSystemTokens - estimateToolTokens(keptTools));
+      let remainingSystem = systemBudget;
+      rows = rows.map((message) => {
+        if (message.role !== "system") return message;
+        const allowed = Math.max(16, Math.min(estimateMessageTokens(message), remainingSystem));
+        remainingSystem = Math.max(0, remainingSystem - allowed);
+        return truncateText(message, allowed);
+      });
+    }
+    if (totalFor(rows) > limit && rows.length) {
+      const lastIndex = rows.length - 1;
+      const others = rows.slice(0, lastIndex).reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+      const allowed = Math.max(16, limit - others - estimateToolTokens(keptTools));
+      rows[lastIndex] = truncateText(rows[lastIndex], allowed);
+    }
+    if (totalFor(rows) > limit && keptTools.length) {
+      droppedTools = keptTools.length;
+      keptTools = [];
+    }
+    if (totalFor(rows) > limit) {
+      /* Final safety pass for tiny limits / many system messages. */
+      let remaining = limit;
+      rows = rows.map((message, index) => {
+        const allowed = index === rows.length - 1 ? Math.max(8, remaining) : Math.max(8, Math.min(estimateMessageTokens(message), Math.floor(remaining / Math.max(1, rows.length - index))));
+        remaining = Math.max(0, remaining - allowed);
+        return truncateText(message, allowed);
+      });
+    }
+    const estimatedInputTokens = totalFor(rows);
+    const truncated = droppedMessages > 0 || droppedTools > 0 || estimatedInputTokens < originalEstimatedInputTokens;
+    return { messages: rows, tools: keptTools, limit, originalEstimatedInputTokens, estimatedInputTokens,
+      truncated, droppedMessages, droppedTools,
+      warning: truncated ? `Input context limit applied: estimated input was reduced from ${originalEstimatedInputTokens.toLocaleString("en-US")} to ${estimatedInputTokens.toLocaleString("en-US")} tokens (limit ${limit.toLocaleString("en-US")}). Oldest history is removed first; token counts are estimates.` : "" };
+  }
+
+  function messageTextWithAttachments(message) {
+    const base = str(message && message.content, LIMITS.text);
+    const attachments = Array.isArray(message && message.attachments) ? message.attachments : [];
+    if (!attachments.length) return base;
+    return [base, attachmentContextText(attachments)].filter(Boolean).join("\n\n");
+  }
+  function imageAttachments(message, visionSupported) {
+    if (!visionSupported || !Array.isArray(message && message.attachments)) return [];
+    return message.attachments.filter((attachment) => attachment.kind === "image" && attachment.previewDataUrl);
+  }
+  function attachmentWarningsForProvider(provider, messages) {
+    const images = (Array.isArray(messages) ? messages : []).flatMap((message) => Array.isArray(message.attachments) ? message.attachments.filter((item) => item.kind === "image") : []);
+    if (!images.length || providerSupportsVision(provider)) return [];
+    return [`${images.length} image attachment${images.length === 1 ? "" : "s"} were not sent as vision input because this provider/model is not known to support vision. Attachment metadata and extracted text were sent instead; choose a vision model for OCR/image reading.`];
+  }
+  function providerRequest(provider, messages, tools, intensityValue, stream = true) {
+    const cleanProvider = normalizeProvider(provider);
+    const caps = providerCapabilities(cleanProvider);
+    const plan = reasoningPlan(cleanProvider, intensityValue);
+    const configuredMaxOutputTokens = cleanProvider.maxOutputTokens;
+    const maxTokens = Math.max(TOKEN_LIMITS.output.min, Math.min(configuredMaxOutputTokens, plan.maxTokensCap));
+    const budgeted = applyInputTokenBudget(messages, tools, cleanProvider.contextTokens);
+    const visionSupported = providerSupportsVision(cleanProvider);
+    const attachmentWarnings = attachmentWarningsForProvider(cleanProvider, budgeted.messages);
+    const history = budgeted.messages;
+    const budgetedTools = budgeted.tools;
+    const system = history.filter((m) => m.role === "system").map((m) => str(m.content, LIMITS.text)).join("\n\n");
+    const headers = { "Content-Type": "application/json" };
+    let url = cleanProvider.baseUrl;
+    let body;
+    const addBearer = () => { if (cleanProvider.apiKey) headers.Authorization = `Bearer ${cleanProvider.apiKey}`; };
+    if (caps.adapter === "anthropic-messages") {
+      url = `${cleanProvider.baseUrl}/messages`;
+      if (cleanProvider.apiKey) headers["x-api-key"] = cleanProvider.apiKey;
+      headers["anthropic-version"] = "2023-06-01";
+      headers["anthropic-dangerous-direct-browser-access"] = "true";
+      const converted = [];
+      for (const message of history.filter((m) => m.role !== "system")) {
+        if (message.role === "tool") converted.push({ role: "user", content: [{ type: "tool_result", tool_use_id: message.tool_call_id || message.toolCallId || "call-1", content: str(message.content, 20000) }] });
+        else if (message.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+          const content = [];
+          if (message.content) content.push({ type: "text", text: str(message.content, LIMITS.text) });
+          for (const call of message.tool_calls) {
+            let input = {}; try { input = JSON.parse(call.function.arguments || "{}"); } catch { input = {}; }
+            content.push({ type: "tool_use", id: call.id, name: call.function.name, input });
+          }
+          converted.push({ role: "assistant", content });
+        } else {
+          const images = imageAttachments(message, visionSupported);
+          if (images.length && message.role !== "assistant") {
+            converted.push({ role: "user", content: [
+              { type: "text", text: messageTextWithAttachments(message) },
+              ...images.map((attachment) => {
+                const match = attachment.previewDataUrl.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/);
+                return { type: "image", source: { type: "base64", media_type: match[1], data: match[2] } };
+              })
+            ] });
+          } else converted.push({ role: message.role === "assistant" ? "assistant" : "user", content: messageTextWithAttachments(message) });
+        }
+      }
+      const patch = { ...plan.patch };
+      if (patch.thinking && patch.thinking.type === "enabled") {
+        const budget = Math.min(patch.thinking.budget_tokens || 0, Math.max(0, maxTokens - 256));
+        if (budget >= 1024) patch.thinking = { ...patch.thinking, budget_tokens: budget };
+        else delete patch.thinking;
+      }
+      body = { model: cleanProvider.model, max_tokens: maxTokens, system: system || undefined, messages: converted, stream, ...patch };
+      const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
+      if (definitions.length) body.tools = definitions;
+    } else if (caps.adapter === "gemini-generate-content") {
+      const action = stream ? "streamGenerateContent?alt=sse" : "generateContent";
+      const modelPath = cleanProvider.model.replace(/^models\//, "");
+      url = `${cleanProvider.baseUrl}/models/${encodeURIComponent(modelPath)}:${action}`;
+      if (cleanProvider.apiKey) headers["x-goog-api-key"] = cleanProvider.apiKey;
+      const toolNames = new Map();
+      const contents = [];
+      for (const message of history.filter((m) => m.role !== "system")) {
+        if (message.role === "tool") {
+          const name = message.name || toolNames.get(message.tool_call_id) || "tool";
+          contents.push({ role: "user", parts: [{ functionResponse: { ...(message.tool_call_id ? { id: message.tool_call_id } : {}), name, response: { result: str(message.content, 20000) } } }] });
+        } else if (message.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+          const parts = message.content ? [{ text: str(message.content, LIMITS.text) }] : [];
+          for (const call of message.tool_calls) {
+            toolNames.set(call.id, call.function.name);
+            let args = {}; try { args = JSON.parse(call.function.arguments || "{}"); } catch { args = {}; }
+            parts.push({ functionCall: { ...(call.id ? { id: call.id } : {}), name: call.function.name, args }, ...(call.thoughtSignature ? { thoughtSignature: str(call.thoughtSignature, 100000) } : {}) });
+          }
+          contents.push({ role: "model", parts });
+        } else {
+          const parts = [{ text: messageTextWithAttachments(message) }];
+          if (message.role !== "assistant") for (const attachment of imageAttachments(message, visionSupported)) {
+            const match = attachment.previewDataUrl.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/);
+            parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+          }
+          contents.push({ role: message.role === "assistant" ? "model" : "user", parts });
+        }
+      }
+      const generationConfig = { maxOutputTokens: maxTokens, ...((plan.patch && plan.patch.generationConfig) || {}) };
+      if (generationConfig.thinkingConfig && generationConfig.thinkingConfig.thinkingBudget !== undefined) {
+        const budget = Math.min(generationConfig.thinkingConfig.thinkingBudget || 0, Math.max(0, maxTokens - 256));
+        if (budget > 0) generationConfig.thinkingConfig = { ...generationConfig.thinkingConfig, thinkingBudget: budget };
+        else delete generationConfig.thinkingConfig;
+      }
+      body = { systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents, generationConfig };
+      const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
+      if (definitions.length) body.tools = definitions;
+    } else if (caps.adapter === "openai-responses") {
+      url = `${cleanProvider.baseUrl}/responses`;
+      if (cleanProvider.presetId === "azure-openai") { if (cleanProvider.apiKey) headers["api-key"] = cleanProvider.apiKey; }
+      else addBearer();
+      const input = [];
+      for (const message of history.filter((m) => m.role !== "system")) {
+        if (message.role === "tool") {
+          input.push({ type: "function_call_output", call_id: message.tool_call_id || message.toolCallId || "call-1", output: str(message.content, 20000) });
+        } else if (message.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+          if (message.content) input.push({ role: "assistant", content: [{ type: "output_text", text: str(message.content, LIMITS.text) }] });
+          for (const call of message.tool_calls) input.push({ type: "function_call", call_id: call.id, name: call.function.name, arguments: str(call.function.arguments, 100000) || "{}" });
+        } else {
+          const content = [{ type: message.role === "assistant" ? "output_text" : "input_text", text: messageTextWithAttachments(message) }];
+          if (message.role !== "assistant") for (const attachment of imageAttachments(message, visionSupported)) {
+            content.push({ type: "input_image", image_url: attachment.previewDataUrl });
+          }
+          input.push({ role: message.role === "assistant" ? "assistant" : "user", content });
+        }
+      }
+      body = { model: cleanProvider.model, instructions: system || undefined, input,
+        max_output_tokens: maxTokens, stream, store: false, ...plan.patch };
+      const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
+      if (definitions.length) { body.tools = definitions; body.tool_choice = "auto"; body.parallel_tool_calls = true; }
+    } else if (caps.adapter === "cohere-chat") {
+      url = `${cleanProvider.baseUrl}/chat`;
+      addBearer();
+      body = { model: cleanProvider.model, messages: history.map((m) => m.role === "tool" ? { role: "tool", tool_call_id: m.tool_call_id || m.toolCallId, content: m.content } : { role: m.role, content: messageTextWithAttachments(m) }),
+        max_tokens: maxTokens, stream };
+      const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
+      if (definitions.length) body.tools = definitions;
+    } else if (caps.adapter === "bedrock-converse") {
+      url = `${cleanProvider.baseUrl}/model/${encodeURIComponent(cleanProvider.model)}/converse${stream ? "-stream" : ""}`;
+      body = { system: system ? [{ text: system }] : undefined,
+        messages: history.filter((m) => m.role !== "system").map((m) => m.role === "tool"
+          ? { role: "user", content: [{ toolResult: { toolUseId: m.tool_call_id || m.toolCallId || "call-1", content: [{ text: str(m.content, 20000) }] } }] }
+          : { role: m.role === "assistant" ? "assistant" : "user", content: [{ text: messageTextWithAttachments(m) }] }),
+        inferenceConfig: { maxTokens } };
+      const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
+      if (definitions.length) body.toolConfig = { tools: definitions };
+    } else if (caps.adapter === "ollama") {
+      url = `${cleanProvider.baseUrl}/api/chat`;
+      addBearer();
+      const ollamaMessages = history.map((message) => {
+        if (message.role === "tool") return { role: "tool", content: str(message.content, 20000), ...(message.name ? { tool_name: message.name } : {}), ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}) };
+        const row = { role: message.role, content: messageTextWithAttachments(message) };
+        const images = message.role !== "assistant" ? imageAttachments(message, visionSupported) : [];
+        if (images.length) row.images = images.map((attachment) => attachment.previewDataUrl.split(",")[1]);
+        if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
+          row.tool_calls = message.tool_calls.map((call) => {
+            let args = {}; try { args = JSON.parse(call.function.arguments || "{}"); } catch { args = {}; }
+            return { ...(call.id ? { id: call.id } : {}), type: "function", function: { name: call.function.name, arguments: args } };
+          });
+        }
+        return row;
+      });
+      body = { model: cleanProvider.model, messages: ollamaMessages, stream,
+        options: { num_ctx: cleanProvider.contextTokens, num_predict: maxTokens }, ...plan.patch };
+      const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
+      if (definitions.length) body.tools = definitions;
+    } else {
+      url = `${cleanProvider.baseUrl}/chat/completions`;
+      if (cleanProvider.presetId === "azure-openai") { if (cleanProvider.apiKey) headers["api-key"] = cleanProvider.apiKey; }
+      else addBearer();
+      const chatMessages = history.map((message) => {
+        const images = message.role !== "assistant" && message.role !== "tool" ? imageAttachments(message, visionSupported) : [];
+        const row = { role: message.role, content: images.length ? [
+          { type: "text", text: messageTextWithAttachments(message) },
+          ...images.map((attachment) => ({ type: "image_url", image_url: { url: attachment.previewDataUrl } }))
+        ] : messageTextWithAttachments(message) };
+        if (message.role === "tool") { row.tool_call_id = message.tool_call_id || message.toolCallId || "call-1"; if (message.name) row.name = message.name; }
+        if (Array.isArray(message.tool_calls) && message.tool_calls.length) row.tool_calls = message.tool_calls;
+        return row;
+      });
+      body = { model: cleanProvider.model, messages: chatMessages, stream,
+        ...(stream ? { stream_options: { include_usage: true } } : {}), ...plan.patch };
+      if (caps.adapter === "openai-chat") body.max_completion_tokens = maxTokens;
+      else body.max_tokens = maxTokens;
+      const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
+      if (definitions.length) { body.tools = definitions; body.tool_choice = "auto"; }
+    }
+    return { url, headers, body, adapter: caps.adapter, protocol: caps.protocol, protocolLabel: caps.protocolLabel,
+      plan, maxTokens, maxOutputTokens: maxTokens, configuredMaxOutputTokens,
+      contextTokens: cleanProvider.contextTokens, inputContextTokens: cleanProvider.contextTokens,
+      inputBudget: budgeted, estimatedInputTokens: budgeted.estimatedInputTokens,
+      originalEstimatedInputTokens: budgeted.originalEstimatedInputTokens,
+      inputTruncated: budgeted.truncated, inputWarning: budgeted.warning, attachmentWarnings, visionSupported };
+  }
+  function parseProviderResponse(provider, data) {
+    const caps = providerCapabilities(provider);
+    const adapter = caps.adapter;
+    let content = "";
+    let calls = [];
+    let finishReason = "";
+    if (adapter === "openai-responses") {
+      const output = Array.isArray(data && data.output) ? data.output : [];
+      const texts = [];
+      for (const item of output) {
+        if (!item || typeof item !== "object") continue;
+        if (item.type === "message" && Array.isArray(item.content)) {
+          for (const part of item.content) if (["output_text", "refusal", "text"].includes(part.type)) texts.push(part.text || part.refusal || "");
+        } else if (item.type === "function_call") {
+          calls.push({ id: item.call_id || item.id, name: item.name, argumentsText: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}) });
+        }
+      }
+      content = texts.join("") || str(data && data.output_text, LIMITS.text);
+      finishReason = str(data && (data.status || (data.incomplete_details && data.incomplete_details.reason)), 80);
+    } else if (adapter === "anthropic-messages") {
+      const blocks = Array.isArray(data && data.content) ? data.content : [];
+      content = blocks.filter((b) => b.type === "text").map((b) => b.text || "").join("");
+      calls = blocks.filter((b) => b.type === "tool_use").map((b, i) => ({ id: b.id || `call-${i + 1}`, name: b.name, argumentsText: JSON.stringify(b.input || {}) }));
+      finishReason = str(data && data.stop_reason, 80);
+    } else if (adapter === "gemini-generate-content") {
+      const candidate = data && data.candidates && data.candidates[0] || {};
+      const parts = candidate.content && candidate.content.parts || [];
+      content = parts.filter((part) => !part.thought).map((part) => part.text || "").join("");
+      calls = parts.filter((part) => part.functionCall).map((part, i) => ({ id: part.functionCall.id || `call-${i + 1}`, name: part.functionCall.name, argumentsText: JSON.stringify(part.functionCall.args || {}), thoughtSignature: str(part.thoughtSignature, 100000) }));
+      finishReason = str(candidate.finishReason, 80);
+    } else if (adapter === "cohere-chat") {
+      const message = data && data.message || {};
+      content = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : str(message.content, LIMITS.text);
+      calls = (message.tool_calls || message.toolCalls || []).map((call, i) => ({ id: call.id || `call-${i + 1}`, name: call.function && call.function.name || call.name, argumentsText: typeof (call.function && call.function.arguments) === "string" ? call.function.arguments : JSON.stringify(call.function && call.function.arguments || call.parameters || {}) }));
+      finishReason = str(data && data.finish_reason, 80);
+    } else if (adapter === "bedrock-converse") {
+      const blocks = data && data.output && data.output.message && data.output.message.content || [];
+      content = blocks.map((block) => block.text || "").join("");
+      calls = blocks.filter((block) => block.toolUse).map((block, i) => ({ id: block.toolUse.toolUseId || `call-${i + 1}`, name: block.toolUse.name, argumentsText: JSON.stringify(block.toolUse.input || {}) }));
+      finishReason = str(data && data.stopReason, 80);
+    } else {
+      const choice = data && data.choices && data.choices[0] || {};
+      const message = adapter === "ollama" ? data && data.message : choice.message;
+      content = message && message.content;
+      if (Array.isArray(content)) content = content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
+      if (message && typeof message.refusal === "string") content = `${content || ""}${message.refusal}`;
+      calls = (message && Array.isArray(message.tool_calls) ? message.tool_calls : []).map((call, i) => ({ id: call.id || `call-${i + 1}`, name: call.function && call.function.name, argumentsText: typeof (call.function && call.function.arguments) === "string" ? call.function.arguments : JSON.stringify(call.function && call.function.arguments || {}) }));
+      finishReason = str(choice.finish_reason || (data && data.done_reason), 80);
+    }
+    return { content: str(content, LIMITS.text), toolCalls: normalizeToolCalls(calls), usage: normalizeUsage(data),
+      finishReason, protocol: caps.protocol, adapter };
+  }
+  function providerError(status, data, headers, apiKey) {
+    const nested = data && data.response && data.response.error ? data.response.error : null;
+    const raw = data && ((data.error && data.error.message) || (nested && nested.message) || data.message || (typeof data.error === "string" ? data.error : "")) || `Provider returned HTTP ${status}.`;
+    let message = str(String(raw), 1000);
+    if (apiKey) message = message.split(apiKey).join("[redacted-secret]");
+    message = redactCodeSecrets(message);
+    const retryRaw = headers && (headers["retry-after"] || headers["Retry-After"]);
+    let retryAfter = Number(retryRaw) || 0;
+    if (!retryAfter && retryRaw) {
+      const when = Date.parse(retryRaw);
+      if (Number.isFinite(when)) retryAfter = Math.max(0, Math.ceil((when - Date.now()) / 1000));
+    }
+    const errorType = data && ((data.error && (data.error.type || data.error.code || data.error.status)) || (nested && (nested.type || nested.code))) || "";
+    const kind = status === 401 || status === 403 ? "auth" : status === 404 ? "not-found" : status === 408 ? "timeout" : status === 429 ? "rate-limit" : status >= 500 ? "provider" : "request";
+    const freeLimit = /FreeUsageLimit/i.test(String(errorType) + message);
+    const error = new Error(status === 429 ? `${freeLimit ? "Free usage limit reached for this model." : "Rate limit reached."} ${retryAfter ? `Retry after about ${Math.ceil(retryAfter / 60)} minute(s) (${retryAfter} seconds). ` : ""}${message}` : message);
+    error.status = status; error.kind = kind; error.errorType = str(String(errorType), 120);
+    error.retryAfterSeconds = retryAfter || null; error.retryAfterMs = retryAfter ? retryAfter * 1000 : null;
+    error.retryable = [408, 409, 429, 500, 502, 503, 504].includes(status); error.freeUsageLimit = freeLimit;
+    return error;
+  }
+  function modelDiscoveryRequest(provider) {
+    const cleanProvider = normalizeProvider(provider);
+    const caps = providerCapabilities(cleanProvider);
+    if (!caps.modelDiscovery || !cleanProvider.baseUrl) return null;
+    const headers = {};
+    let url = `${cleanProvider.baseUrl}/models`;
+    if (caps.adapter === "ollama") {
+      url = `${cleanProvider.baseUrl}/api/tags`;
+      if (cleanProvider.apiKey) headers.Authorization = `Bearer ${cleanProvider.apiKey}`;
+    } else if (caps.adapter === "gemini-generate-content") {
+      if (cleanProvider.apiKey) headers["x-goog-api-key"] = cleanProvider.apiKey;
+    } else if (caps.adapter === "anthropic-messages") {
+      if (cleanProvider.apiKey) headers["x-api-key"] = cleanProvider.apiKey;
+      headers["anthropic-version"] = "2023-06-01";
+      headers["anthropic-dangerous-direct-browser-access"] = "true";
+    } else if (cleanProvider.presetId === "azure-openai") {
+      if (cleanProvider.apiKey) headers["api-key"] = cleanProvider.apiKey;
+    } else if (cleanProvider.apiKey) headers.Authorization = `Bearer ${cleanProvider.apiKey}`;
+    return { url, headers, adapter: caps.adapter, protocol: caps.protocol };
+  }
+  function parseModelDiscovery(provider, data) {
+    const adapter = providerCapabilities(provider).adapter;
+    const raw = adapter === "ollama" || adapter === "gemini-generate-content" ? data && data.models : data && data.data;
+    return [...new Set((Array.isArray(raw) ? raw : []).map((item) => {
+      if (adapter === "gemini-generate-content" && item && Array.isArray(item.supportedGenerationMethods) && !item.supportedGenerationMethods.includes("generateContent")) return "";
+      return str(item && (item.id || item.name || item.model), 200).trim().replace(/^models\//, "");
+    }).filter(Boolean))].sort((a, b) => a.localeCompare(b)).slice(0, 500);
+  }
+
   return {
     LIMITS, id, str, num, validHttpUrl, normalizeProvider, normalizeAgent, normalizeState,
     createSseParser, createNdjsonParser, streamEventDelta, mergeToolCallFragments,
@@ -1284,6 +3942,23 @@
     extractCodeProposal, redactCodeSecrets, codeContext, commandRisk, commandPlan, parseGitHubRepoUrl,
     selectGitHubTree, exportCodeProject, parseCodeProjectImport, crc32, createStoredZip, parseZipProject,
     SUPPORT_CONFIG, FEATURE_CATALOG, defaultSupport, normalizeSupport, validateLicenseKey,
-    licenseCheckDigit, licenseStateFromKey, hasEntitlement, entitlementsFor, isProActive, planStatus
+    licenseCheckDigit, licenseStateFromKey, hasEntitlement, entitlementsFor, isProActive, planStatus,
+    API_PROTOCOLS, TOKEN_LIMITS, normalizeProtocol, protocolInfo, parseTokenLimitInput, tokenLimitValue, formatTokenLimit, applyInputTokenBudget, estimateMessageTokens, estimateToolTokens, PROVIDER_PRESETS, FIRST_PARTY_SKILL_CATALOG, WORK_INTENSITIES, normalizeIntensity, providerPreset, providerCapabilities, reasoningPlan,
+    providerRequest, parseProviderResponse, normalizeUsage, providerError, modelDiscoveryRequest, parseModelDiscovery,
+    compareVersions, validateSkillManifest, parseSkillPack, emptySkillsState, normalizeSkillsState, installSkillPack,
+    uninstallSkill, setSkillGlobalEnabled, setSkillAgentEnabled, skillEffectiveEnabled, activeSkillsForAgent,
+    skillCatalogView, exportInstalledSkills, skillPromptForAgent, setSkillPreference, parsePortableSkillMarkdown, exportPortableSkill, resolveRunPlan, PERMISSION_MODES, permissionModeFor, toolPermissionDecision, aggregateUsage,
+    normalizeConversation, normalizeConversationFolder, sortConversations, searchConversations, conversationFolderCounts,
+    conversationExportData, conversationsToMarkdown, parseConversationImport, applyConversationImport, undoConversationImport,
+    classifyAttachment, normalizeAttachment, extractTextAttachment, extractPdfAttachment, attachmentContextText,
+    providerSupportsVision, attachmentWarningsForProvider, COMPANION_SCOPES, normalizeCompanion, companionStatusLabel,
+    normalizeQuotaSnapshot, quotaFromHeaders, usageBarModel, contextUsageModel,
+    PERMISSION_EFFECTS, globMatch, normalizePermissionRule, normalizePermissionRules,
+    normalizeWorkspaceRoots, normalizeCompactionMeta, normalizeToolOutputs, promptSlug,
+    evaluatePermission, ApprovalLedger, LoopGuard, isInsideRoots, externalDirectoryDecision,
+    messageTokens, planCompaction, CompactionGate, applyCompaction, forkConversation,
+    StagedRevert, planChildAgent, ChildReportQueue, mergeConfigLayers, resolveLayeredConfig,
+    parseCommandArgs, expandCommandTemplate, truncateToolOutput, summariseDiagnostics,
+    toolActionResource, permissionDecisionForTool
   };
 });

@@ -3,18 +3,51 @@
 ![AgentForge icon](icon-192.png)
 
 
-AgentForge is a private AI agent workspace by A.R.J for Android, Windows, web, and PWA use.
+AgentForge is a private AI agent workspace by A.R.J. The primary full app is Windows and Linux desktop; Android/phone is a companion controller for desktop agents, tasks, approvals, status, and sending files/photos. Web/PWA remains the shared foundation.
 
 Owner: A.R.J · GitHub: https://github.com/ARJ-CODEX
 
 It combines specialist agents, persistent memory, a local knowledge base, tasks, workflows, Code Studio, built-in tools, remote MCP tools, and a Create studio for image, video, audio, and written content generation.
 
+<!-- download-status:start -->
+## Download
+
+**Current version:** 1.0.0 (development version on `main`)
+
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases)
+
+No GitHub Release has been published for this app yet, so there is no official installer to download from that page today. The link is kept here so the first official release is easy to find.
+
+| Platform | Availability | Install |
+| --- | --- | --- |
+| Android | Companion-controller build configured; debug APK only, not published | When published, install the official APK and pair it with the desktop app. |
+| Windows | Primary desktop app; installer and portable builds configured, not published | When published, run the NSIS installer or portable executable from the official release. |
+| Linux | Primary desktop app; AppImage, .deb, and tar.gz builds configured and locally smoke-tested, not published | When published, use the AppImage, install the .deb with your package manager, or extract the tar.gz archive. |
+
+### Verify before installing
+
+- Download only from the official GitHub Releases page above.
+- When release assets are published, verify the SHA-256 checksum if a checksum file is provided with that release. No checksum is claimed here for an unpublished or older asset.
+- Android release signing and Windows code signing require owner signing material. Until a release explicitly states otherwise, treat Android builds as debug-signed or unsigned and Windows builds as unsigned; operating-system warnings may appear.
+- See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
+<!-- download-status:end -->
+
 ## Features
 
 - Multiple specialist agents with separate instructions and provider settings
+- Prominent **New Chat** button that always creates a separate conversation in the selected folder/project and agent
+- Conversation folders/projects with create, rename, delete, move, pin/unpin, archive/unarchive, and search across title, messages, and folder
+- Export/import a single chat, a folder, or all chats as JSON or Markdown with preview, Merge, Replace, immediate Undo, hostile-file validation, and no secrets
+- Attachments by file picker, camera/photo, drag/drop, and paste: images, PDF, text, Markdown, CSV, JSON, code files, and safe ZIP archives with previews, bounded extraction, secret/binary/hostile validation, and context-budget accounting
+- Animated context usage bar (estimated used input, output reserve, remaining, 70/85/95% warnings) and daily/weekly/monthly provider/model usage bars with user limits, local-ledger labels, provider-header quota when officially exposed, reset times, and unknown-limit honesty
+- Desktop companion bridge: opt-in local/LAN pairing code, desktop approval, scoped token, pause/revoke, status/agents/tasks/approvals, and phone-to-desktop file/photo sending; no cloud relay and no fake remote connection
 - Demo / Connection Test provider, clearly labeled and never presented as real AI
 - Complete prompt library with favorites, tags, categories, variables, templates, history, import, and export
-- OpenAI-compatible API providers
+- 18 provider presets with adapter-aware chat, streaming, tool calling, model discovery where supported, rate-limit/error handling, and honest capability states
+- API protocol selector with exactly six options: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Generative AI, OpenAI Compatible, and Ollama
+- User-configurable input context token limit and maximum output tokens per provider/model, with presets and custom shorthand values such as `128k` and `1m`; input is estimated, oldest history is truncated first with a warning, and work intensity may request less output than the configured maximum
+- Skills section with fourteen exclusive first-party A.R.J skills plus safely importable external/community skills: catalog search, categories, source labels, permission review, install/update/uninstall, global and per-agent activation, import/export
+- Eco, Balanced, Deep, and Max work-intensity modes that adapt to each provider/model: native reasoning fields are sent only when known to be supported, otherwise AgentForge falls back to token, tool-round, time, parallel-tool, and verification budgets
 - Ollama local and private-network providers
 - Persistent local memory with tags and pinning
 - Local document knowledge base with passage search
@@ -27,11 +60,37 @@ It combines specialist agents, persistent memory, a local knowledge base, tasks,
 - Create studio with prompt templates, negative prompts, size, aspect ratio, duration, voice, and format controls
 - Media job queue with progress, cancellation, retry, history, gallery, preview/playback, metadata, and download/export; generated media bytes are stored in IndexedDB so they cannot exhaust the local-storage workspace quota, and backups include the media
 - Import, export, backup, activity log, and usage estimates
-- Clear menus, Back and Close controls, Escape handling, stacked dialogs that preserve underlying forms, and browser history navigation
-- Dark and light themes, storage-size reporting in Settings, and an in-app update prompt when a new PWA version is ready
+- Calm grouped navigation (**Work / Library / System** accordion): chats and folders stay in Work, every other item opens its own dedicated section; Back and Close controls, Escape handling, stacked dialogs that preserve underlying forms, and browser history navigation
+- Dark and light themes, a chat text box in glossy red (default), gray, black, or white with quick swatches and a Settings choice, storage-size reporting in Settings, and an in-app update prompt when a new PWA version is ready
 - Unsaved-change confirmation only when information could be lost
 - Pro / Support page with a complete Free plan, planned Pro entitlements, license-key format/checksum validation with pending-verification state, and disabled sponsor/crypto placeholders (no checkout or wallet is configured or invented)
 - No external JavaScript dependencies or CDN assets
+
+## Browser & computer control
+
+On Windows/Linux desktop, **Control** can enable a visible, revocable session for internal-browser actions (tabs, navigate, inspect, screenshot, click, type, key, scroll) and computer actions where OS APIs allow (screenshot, window titles, AgentForge focus, allowlisted app launch, mouse/keyboard, clipboard, and file actions inside user-configured folders). Control is off by default. Plan is read-only; Ask approves every action; Auto / Safe allows safe read/navigation; Full Access still asks for sensitive actions. Emergency stop is available in the app, in the always-on-top indicator, and with Ctrl+Alt+Shift+Escape. Actions are rate-limited and recorded in a redacted local audit log. Windows secure desktops/elevated windows and Linux Wayland restrictions can block OS input; web/phone builds cannot control the computer. See `docs/CONTROL.md`.
+
+## Secure side browser
+
+Clicking an external web link or web app opens the **Browser panel** on the right side of AgentForge; on a phone it opens as a full-screen sheet. It provides tabs, address/search, Back, Forward, Reload, Stop, bookmarks, history, zoom in/out/reset, responsive Phone/Tablet/Desktop widths, expand/restore, Open externally, loading/error states, and Close. On desktop the panel opens at a narrower 440px by default instead of half the screen. Drag the glowing edge handle of the sidebar or browser panel with mouse or touch to resize smoothly (sidebar 220–420px, browser 340–820px), release near a snap width for an animated snap, double-click a handle to reset, use the edge button or Enter on a focused handle to collapse/expand, and use arrow keys (Shift for larger steps), Home, and End for keyboard resizing. Widths and collapsed states persist locally. On a phone the drawer and full-screen browser sheet are unchanged.
+
+On Windows/Linux desktop, pages run in isolated Electron `WebContentsView` instances with a dedicated browser partition, no preload, no Node access, blocked downloads, and denied device permissions. Agent-requested navigation requires explicit approval and is recorded in a local audit list. Closing the panel destroys page views/iframes and clears timers; quitting destroys every browser view.
+
+On web/Android, the panel uses a sandboxed iframe. Some sites refuse embedding with frame protections; AgentForge reports that limit and offers **Open externally** instead of pretending the page loaded.
+
+### Visual annotation for exact edits
+
+Choose **Annotate** in the Browser panel, or **Annotate** on an image attachment. Draw an **arrow**, **box**, **circle**, or **pen** stroke; place **numbered markers**; add **text notes**; then undo, redo, clear, export an annotated PNG, or **Attach to chat**. The agent receives the annotated image plus structured coordinates (normalized 0-1000 and image pixels), notes, page title/URL when available, viewport, and element label/selector context when supplied, so it can identify the exact edit location. Mouse, touch, and keyboard are supported.
+
+On Windows/Linux desktop, Annotate captures the isolated browser view. On web/Android, cross-origin pages cannot be captured safely from an iframe, so AgentForge asks for a screenshot/image instead of pretending to read the page. Screenshots can contain private information: nothing is sent until you attach and send the chat message. Page query strings/fragments and secret-like notes are redacted.
+
+## System Ports
+
+On Windows/Linux desktop, open **System → Ports** to list listening TCP ports, search/filter by exposure, open a local service in the side browser, and run localhost-only health checks. Process owners may be hidden by OS permissions; AgentForge reports that honestly and never elevates itself.
+
+You can start an allowlisted dev-server command in a chosen project folder after explicit approval. `HOST` is forced to `127.0.0.1`, logs are bounded and redacted, and Stop terminates the process tree. Local forwarding binds to `127.0.0.1` by default.
+
+LAN/public exposure is never unauthenticated and raw TCP exposure is refused. It requires explicit approval, a random token shown once, 1–60 minute expiry, per-client rate limits, audit, and revoke/stop. SSH tunnels require approval and expiry and bind the remote side to `127.0.0.1` only. The Ports kill switch and app quit stop every managed server, forward, tunnel, socket, and timer. Web/Android cannot list processes or control ports; they only open a manually entered localhost service. See `docs/PORTS.md`.
 
 ## Code Studio
 
@@ -79,6 +138,22 @@ The `desktop` directory contains a secure Electron shell and electron-builder co
 
 Windows builds are unsigned unless the owner supplies a code-signing certificate through a secure release process. Unsigned executables may trigger operating-system warnings.
 
+### Linux
+
+The same secure Electron shell builds Linux x64 AppImage, Debian package (`.deb`), and portable `.tar.gz` artifacts with a desktop entry and AgentForge icon. The GitHub Actions Linux workflow builds all three on `ubuntu-latest`.
+
+Linux artifacts are not signed releases. Verify checksums from the official release before installing, and expect distribution-specific dependency prompts for the `.deb` package.
+
+## Skills, providers, and work intensity
+
+Skills are declarative instructions only. The fourteen first-party A.R.J skills are: App Building, Bug Hunting and Heavy Testing, Research, Coding, Writing and Content, Icon and Visual Design, GitHub Release, Data Safety and Privacy, ARJO and FORGE App Development, Web App Heavy Testing, App Icon Framing, Capacitor Android Development, Desktop App Development, and MCP Client Development. They contain only general A.R.J rules and methods — no private information, credentials, or conversation details. First-party skills are original A.R.J content. External skills keep their own source, owner, license, and review status; they install disabled, cannot run arbitrary code, cannot receive secrets, and cannot bypass explicit tool approval.
+
+Provider presets cover major cloud APIs, gateways, local servers, and custom compatible endpoints. When adding or editing a provider, choose the API protocol explicitly: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Generative AI, OpenAI Compatible, or Ollama. Capabilities vary by model and account. Model discovery is offered only where the selected protocol/preset supports it. One cloud preset requires request signing that is unavailable in the browser/Android shell, so AgentForge reports setup-required instead of pretending it works.
+
+Each provider/model also has an **Input context token limit** and **Maximum output tokens**. Use a preset or a custom value such as `128k`, `200k`, or `1m`. The input limit covers the estimated system prompt, history, tool definitions, and tool results; AgentForge removes oldest history first, preserves tool-call/result groups, and warns when truncation happens. Token counts are estimates unless the provider returns exact usage. If a model's total context window includes output, set the input limit below the total to leave room for the answer. The output value is a hard configured maximum; Eco/Balanced/Deep/Max work intensity may request less. Settings and Activity show the protocol, configured limits, effective output, and input/output usage.
+
+Eco, Balanced, Deep, and Max map to provider/model reasoning controls only when support is known. Unknown or unsupported models receive budget fallback only; unsupported reasoning fields are never sent. Deep and Max warn about extra time and cost.
+
 ## Privacy and security
 
 - Workspace data is stored locally by default.
@@ -102,6 +177,32 @@ Run the automated tests:
 ```bash
 node --test tests/*.test.mjs
 ```
+
+## Run engine: permissions, branching, compaction, and child agents
+
+- **Ordered permission rules:** Plan, Ask, Auto / Safe, and Full Access remain presets. Settings → Permissions & workspace adds ordered allow / ask / deny rules by action and resource pattern; the last matching rule wins. Deny rules and secret-looking resources beat Full Access. A secret is opened only by an exact-path explicit allow, never by a broad pattern. Paths outside configured workspace roots require an external-directory decision. Approval dialogs show action, resource, reason, risk, permission mode, and idempotency key, with Reject, Once, and Always this session. Session approvals are never saved to disk.
+- **Loop guard and tool output:** Repeated identical tool calls pause the run and ask whether to continue or stop. Tool output sent to the model is head/tail truncated with a visible marker; the full redacted output is bounded and viewable in Activity → Tool outputs.
+- **Branch and staged revert:** Use Branch from here on a message or Branch chat to fork without changing the original. Undo from here stages a revert, restores the prompt to the composer, lists affected Code Studio paths, and lets Redo cancel it; sending a new message commits the revert.
+- **Context compaction:** When the context plan reaches its threshold, AgentForge can compact older history into a labeled summary checkpoint, preserve the recent tail, prune bulky old tool outputs, and keep the original as a before-compaction branch with Undo compaction. A provider context-overflow rejection earns one compact-and-retry attempt. Summaries are lossy and are labeled as summaries, not original text.
+- **Child agents:** Launch a configured child agent from Chat, in the background or foreground. Depth is capped in Settings (1–4), parent deny rules always win, reports return to the parent conversation and Activity, and cancel/reset/quit aborts child work and cleans timers, listeners, controllers, and MCP clients.
+- **Slash commands:** Prompt library entries can have a command slug. Type `/slug arguments` in Chat; `$ARGUMENTS`, `$1`, `$2`, and later positions expand as plain text. Templates never execute shell commands or inject shell syntax.
+- **Layered configuration and diagnostics:** Effective configuration resolves global settings, Code Studio project overrides, agent rules, and transient session overrides; permission rules and workspace roots append across layers. Code Studio → Search & Tools summarizes project diagnostics by severity and file.
+
+## Bug reports and contributor credit
+
+A person who submits a valid bug report that A.R.J verifies may opt in to public credit as a development contributor. With explicit consent, the contributor's chosen display name and GitHub profile may be listed in `CONTRIBUTORS.md` and linked from the README or guide.
+
+Credit is never added without both verification and consent. Reporters may remain anonymous or use a pseudonym. Do not include passwords, API keys, private files, personal data, or unredacted security details in a public report. Duplicate, spam, self-promotional, abusive, or unverifiable reports are not eligible for credit.
+
+Contributor credit is recognition only. It does not transfer ownership, copyright, licensing rights, payment rights, or project decision authority. A.R.J remains the owner of this app. A credited contributor may request correction or removal of their public credit. See `CONTRIBUTING.md` for the reporting and opt-in process.
+
+## GitHub and Cloudflare connections
+
+Open **System → Connections**. AgentForge has its own secure connection flow and never extracts or reuses a credential from another app. For GitHub, the expected account defaults to **ARJ-CODEX**; use a fine-grained token limited to selected repositories or your own GitHub App/OAuth client ID with device flow. **Test public access** safely checks a public repository without any credential and does not prove private access. For Cloudflare, use a scoped API token (never the Global API Key) or your own OAuth client with authorization code + PKCE.
+
+Enter tokens only in the password field, never in chat. Session-only storage is the default; persistent storage keeps the credential in this browser/app profile until Disconnect. Credentials are kept in a separate local store and excluded from workspace backups, chat exports, and audit logs. Disconnect removes the local credential; revoke it at the provider to invalidate it everywhere.
+
+Read access is enabled by default. Write, deploy, and destructive access must be enabled in the connection policy and still require approval for every agent tool call, including in Full Access mode. GitHub tools cover account, repositories, issues, pull requests/reviews, Actions runs/workflows/dispatch/rerun/cancel, and releases. Cloudflare tools cover token/account verification, zones, DNS, Pages projects/deployments/logs/retry/rollback/delete, Workers scripts/deployments/deploy/delete, and Workers tail sessions. Rate-limit, permission, account-mismatch, and provider errors are shown honestly; responses are size-capped and secrets are redacted.
 
 ## License
 

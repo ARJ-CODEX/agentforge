@@ -1,0 +1,382 @@
+{
+  "schemaVersion": 1,
+  "owner": "A.R.J",
+  "providers": [
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "adapter": "openai-chat",
+      "defaultBaseUrl": "https://api.openai.com/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision",
+        "image",
+        "audio"
+      ],
+      "tier": "native",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-chat-completions"
+    },
+    {
+      "id": "anthropic",
+      "label": "Anthropic",
+      "adapter": "anthropic-messages",
+      "defaultBaseUrl": "https://api.anthropic.com/v1",
+      "auth": "x-api-key+version",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "vision"
+      ],
+      "tier": "native",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "anthropic-messages"
+    },
+    {
+      "id": "google-gemini",
+      "label": "Google Gemini",
+      "adapter": "gemini-generate-content",
+      "defaultBaseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "auth": "x-goog-api-key",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision",
+        "image",
+        "audio"
+      ],
+      "tier": "native",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Official Gemini API: POST /v1beta/models/{model}:streamGenerateContent?alt=sse, GET /v1beta/models for discovery, x-goog-api-key header. Thinking config only for known Gemini 2.5/3 models.",
+      "protocol": "google-generative-ai"
+    },
+    {
+      "id": "azure-openai",
+      "label": "Azure OpenAI",
+      "adapter": "azure-openai",
+      "defaultBaseUrl": "https://{resource}.openai.azure.com/openai/v1",
+      "auth": "api-key-or-entra",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision",
+        "image",
+        "audio"
+      ],
+      "tier": "native",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-chat-completions"
+    },
+    {
+      "id": "aws-bedrock",
+      "label": "AWS Bedrock",
+      "adapter": "bedrock-converse",
+      "defaultBaseUrl": "https://bedrock-runtime.{region}.amazonaws.com",
+      "auth": "aws-sigv4",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision"
+      ],
+      "tier": "native-limited-browser",
+      "modelDiscovery": false,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama",
+      "adapter": "ollama",
+      "defaultBaseUrl": "http://localhost:11434",
+      "auth": "none-local",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision"
+      ],
+      "tier": "local",
+      "modelDiscovery": true,
+      "requiresUserKey": false,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "ollama"
+    },
+    {
+      "id": "lm-studio",
+      "label": "LM Studio",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "http://localhost:1234/v1",
+      "auth": "optional-bearer-local",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision"
+      ],
+      "tier": "local",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://openrouter.ai/api/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "vision"
+      ],
+      "tier": "gateway",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "xai",
+      "label": "xAI",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://api.x.ai/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "vision",
+        "image"
+      ],
+      "tier": "preset",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://api.deepseek.com",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools"
+      ],
+      "tier": "preset",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "mistral",
+      "label": "Mistral",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://api.mistral.ai/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision"
+      ],
+      "tier": "preset",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "groq",
+      "label": "Groq",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://api.groq.com/openai/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "vision",
+        "audio"
+      ],
+      "tier": "preset",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "together",
+      "label": "Together",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://api.together.xyz/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision",
+        "image"
+      ],
+      "tier": "preset",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "fireworks",
+      "label": "Fireworks",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://api.fireworks.ai/inference/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision"
+      ],
+      "tier": "preset",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "cohere",
+      "label": "Cohere",
+      "adapter": "cohere-chat",
+      "defaultBaseUrl": "https://api.cohere.com/v2",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings"
+      ],
+      "tier": "native",
+      "modelDiscovery": false,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "opencode-zen",
+      "label": "OpenCode Zen",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://opencode.ai/zen/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools"
+      ],
+      "tier": "gateway",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "notes": "Use bare model IDs. Some catalog models use other protocols; choose chat-compatible models. Free models can return HTTP 429 with Retry-After.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "tokenrouter",
+      "label": "TokenRouter",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "https://api.tokenrouter.com/v1",
+      "auth": "bearer",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools"
+      ],
+      "tier": "gateway",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "OpenAI-compatible gateway. Free models include z-ai/glm-5.3-flash-free and deepseek/deepseek-v4.1-flash-1214-free; capability and limits vary by model and account, verify at runtime.",
+      "protocol": "openai-compatible"
+    },
+    {
+      "id": "custom-openai",
+      "label": "Custom OpenAI-compatible",
+      "adapter": "openai-compatible",
+      "defaultBaseUrl": "",
+      "auth": "bearer-optional",
+      "capabilities": [
+        "chat",
+        "streaming",
+        "tools",
+        "embeddings",
+        "vision",
+        "image",
+        "audio"
+      ],
+      "tier": "custom",
+      "modelDiscovery": true,
+      "requiresUserKey": true,
+      "secretStorage": "local-profile-only",
+      "exportSecrets": false,
+      "notes": "Capability varies by model and account; verify at runtime and degrade honestly.",
+      "protocol": "openai-compatible"
+    }
+  ]
+}
