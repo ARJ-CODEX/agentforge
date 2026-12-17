@@ -743,3 +743,40 @@ html[data-motion="reduced"] button,html[data-motion="reduced"] .card,
 html[data-motion="reduced"] .message,html[data-motion="reduced"] .composer,
 html[data-motion="reduced"] input,html[data-motion="reduced"] select,
 html[data-motion="reduced"] textarea{transition:none!important;transform:none!important}
+
+/* Overflow law (2026-12-17 desktop audit): long unbroken labels/numbers must
+   never widen a frame. Grid tracks default to min-content sizing, so a long
+   folder/chat/agent name stretched the sidebar track past its 280px column
+   (sidebar scrolled sideways, rows clipped) and stretched single-column
+   chat/grid layouts past the viewport at 800px. Pin tracks to minmax(0,1fr),
+   let flex/grid children shrink, and wrap headings/stats anywhere. */
+html,body{overflow-x:clip}
+.sidebar{overflow-x:hidden}
+.sidebar>*{min-width:0;max-width:100%}
+.sidebar-chats,.main-nav{grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%}
+.sidebar-folder,.sidebar-tasks,.sidebar-chats-head,.sidebar-tasks-head{min-width:0;max-width:100%}
+.sidebar-folder-head,.sidebar-chat,.sidebar-task{min-width:0;max-width:100%}
+.sidebar-folder-name,.sidebar-chat-title{flex:1 1 auto}
+.grid{grid-template-columns:minmax(0,1fr)}
+.grid>*,.chat-layout>*,.code-layout>*,.row>*{min-width:0}
+h1,h2,h3,h4{overflow-wrap:anywhere}
+.stat,.pill{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+table{max-width:100%}
+th,td{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+select,input{text-overflow:ellipsis}
+@media(max-width:900px){
+  .grid.two,.grid.three,.chat-layout{grid-template-columns:minmax(0,1fr)}
+}
+/* Entry/toast/message slides used horizontal offsets that pushed full-width
+   content past the viewport edge during the animation (measured +18px,
+   right edge 804px at an 800px window). Keep the motion vertical. */
+@keyframes view-enter{from{opacity:0;transform:translate3d(0,10px,0)}}
+@keyframes view-enter-back{from{opacity:0;transform:translate3d(0,10px,0)}}
+@keyframes toast-in{from{opacity:0;transform:translate3d(0,10px,0)}to{opacity:1;transform:none}}
+@keyframes toast-out{to{opacity:0;transform:translate3d(0,8px,0) scale(.98)}}
+@keyframes motion-row-in{from{opacity:0;transform:translate3d(0,6px,0)}to{opacity:1;transform:none}}
+@keyframes motion-message-user{from{opacity:0;transform:translate3d(0,10px,0) scale(.985)}to{opacity:1;transform:none}}
+@keyframes motion-message-assistant{from{opacity:0;transform:translate3d(0,10px,0) scale(.985)}to{opacity:1;transform:none}}
+@keyframes motion-toast-success{0%{opacity:0;transform:translate3d(0,10px,0) scale(.96)}65%{opacity:1;transform:translate3d(0,-2px,0) scale(1.015)}100%{opacity:1;transform:none}}
+@keyframes motion-toast-error{0%{opacity:0;transform:translate3d(0,8px,0)}45%{opacity:1;transform:translate3d(0,-3px,0)}70%{transform:translate3d(0,2px,0)}100%{opacity:1;transform:none}}
+@keyframes motion-error-in{0%{opacity:0;transform:translate3d(0,4px,0)}55%{opacity:1;transform:translate3d(0,-2px,0)}100%{opacity:1;transform:none}}

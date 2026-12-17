@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("agentForgeDesktop", Object.freeze({
   platform: process.platform,
+  confirmExit: () => ipcRenderer.invoke("agentforge-confirm-exit"),
   bridgeStart: (options) => ipcRenderer.invoke("agentforge-bridge-start", options),
   bridgeStop: () => ipcRenderer.invoke("agentforge-bridge-stop"),
   bridgeStatus: () => ipcRenderer.invoke("agentforge-bridge-status"),

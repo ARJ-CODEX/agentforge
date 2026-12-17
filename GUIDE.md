@@ -5,24 +5,23 @@ AgentForge is a private AI agent workspace by A.R.J for Windows, Linux, and Andr
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.1.0 (2026-12-16)
+**Current version:** 1.1.1 (2026-12-17)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.1.0`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.1.1`)
 
-AgentForge is a native downloadable app. Windows and Linux desktop is the primary full app; Android is the companion controller. There is no Web/PWA release.
+AgentForge is a native downloadable app by A.R.J. Windows and Linux desktop is the primary full app; Android is the companion controller. There is no Web/PWA release.
 
 | Platform | Availability | Install |
 | --- | --- | --- |
-| Windows x64 | Included in this release as `AgentForge-1.1.0-windows-x64.zip`, **unsigned** | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
-| Linux x64 | Included in this release: AppImage, `.deb`, and `.tar.gz`, all **unsigned** | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
-| Android | Included in this release as `AgentForge-1.1.0-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
+| Android | `AgentForge-1.1.1-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
+| Windows x64 | `AgentForge-1.1.1-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
+| Linux x64 | `AgentForge-1.1.1-linux-x86_64.AppImage`, `AgentForge-1.1.1-linux-amd64.deb`, and `AgentForge-1.1.1-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
-- Verify every downloaded asset against the SHA-256 checksums in `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
-- Signing status: the Android APK is signed with the A.R.J Android release key. Windows and Linux builds are unsigned because no trusted Windows/Linux code-signing certificate is configured; operating-system warnings may appear.
-- There is no Pro checkout in this release: no sponsor link, crypto gateway, checkout, or wallet address is configured, and no payment can be made in the app. The free version is complete.
+- Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
+- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -131,6 +130,7 @@ AgentForge is a native downloadable app. Windows and Linux desktop is the primar
 - Use the menu, Back, and Close controls.
 - Escape closes panels where supported.
 - AgentForge asks before discarding unsaved information only when data could be lost.
+- Back law: on Android, hardware Back closes dialogs/drawer/views first (asking before discarding unsaved dialog or Code Studio changes) and asks **Stay** or **Exit** on the main screen. On Windows/Linux desktop, closing the window asks the same Stay/Exit question, with a warning if an agent run is active or drafts are unsaved.
 - Menus, panels, and view changes animate smoothly. To reduce animation, open **Settings → Motion and animation** and choose **Reduced**, or keep **System** to follow your device reduced-motion setting. **Full** keeps animation even when the device requests reduced motion.
 
 ## 14. Troubleshooting
@@ -151,6 +151,7 @@ AgentForge is a native downloadable app. Windows and Linux desktop is the primar
 - Android cleartext and mixed content are enabled only so local/private-network HTTP providers (for example LAN Ollama) can connect; the app itself rejects plain HTTP to public hosts.
 - Android release builds are signed with the A.R.J Android release key; keep that key backed up, because updates must use the same key.
 - Windows builds are unsigned unless the owner supplies a code-signing certificate.
+- Windows: the ZIP is portable and unsigned; SmartScreen may warn. There is no installer and no auto-updater in this release. To update, download the new ZIP, verify `SHA256SUMS`, unzip it to a new folder, and keep the previous folder until the new version starts correctly; that previous folder is your rollback. To uninstall, delete the unzipped folder; app data remains under `%APPDATA%\AgentForge` until you delete it yourself, so your workspace survives updates and reinstalls. Long and non-ASCII folder paths are supported; if Windows reports a path-length error, move the folder closer to the drive root. At 150-200% display scaling the window clamps to the visible work area.
 - Linux x64 AppImage, `.deb`, and portable `.tar.gz` builds use the same secure desktop shell and desktop entry. They are not signed releases; verify official checksums before installing.
 
 ## Conversations, folders, and New Chat

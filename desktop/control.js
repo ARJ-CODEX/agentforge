@@ -230,14 +230,41 @@ function createControlService(deps = {}) {
     try { deps.globalShortcut.unregister("Control+Alt+Shift+Escape"); } catch { /* Already removed. */ }
     shortcutRegistered = false;
   }
+  /* Tree kill: child.kill() alone orphans grandchildren, and gating
+     escalation on child.killed (set by the first kill()) makes
+     SIGKILL dead code. POSIX children are spawned detached so they
+     lead a process group we can signal with the negative PID;
+     Windows has no groups, so taskkill /T [/F] walks the tree
+     (unit-tested only; no real Windows host was available). Even an
+     exited parent is signalled: its group/tree may still hold
+     grandchildren. */
+  function killChildTree(child, force = false) {
+    if (!child) return;
+    try {
+      if (platform === "win32" && child.pid) {
+        const killer = spawnImpl("taskkill.exe",
+          ["/PID", String(child.pid), "/T", ...(force ? ["/F"] : [])],
+          { shell: false, windowsHide: true, stdio: "ignore" });
+        killer.once("error", () => { try { child.kill(force ? "SIGKILL" : "SIGTERM"); } catch { /* Exited. */ } });
+      } else if (child.pid) {
+        try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); }
+        catch { child.kill(force ? "SIGKILL" : "SIGTERM"); }
+      } else if (typeof child.kill === "function") {
+        child.kill(force ? "SIGKILL" : "SIGTERM");
+      }
+    } catch { /* Exited. */ }
+  }
   function emergencyStop(source = "user") {
     session.generation++; session.killed = true; session.enabled = false; session.active = false;
-    for (const child of [...children]) { try { child.kill("SIGTERM"); } catch { /* Exited. */ } }
-    const timer = setTimeout(() => {
-      for (const child of [...children]) { try { child.kill("SIGKILL"); } catch { /* Exited. */ } }
-      children.clear();
+    // Snapshot: children added after this stop must not be killed by
+    // its escalation timer, and only the snapshot is removed.
+    const targets = [...children];
+    for (const child of targets) killChildTree(child, false);
+    // No unref(): the SIGKILL escalation must fire even if nothing
+    // else keeps the event loop alive.
+    setTimeout(() => {
+      for (const child of targets) { killChildTree(child, true); children.delete(child); }
     }, 800);
-    if (timer.unref) timer.unref();
     unregisterShortcut();
     audit({ scope: "control", action: "emergency_stop", effect: "deny", detail: source });
     indicator();
@@ -263,14 +290,31 @@ function createControlService(deps = {}) {
     return new Promise((resolve, reject) => {
       const child = spawnImpl(command.file, command.args, {
         shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+        // POSIX: own process group, or the negative-PID tree kill
+        // below cannot reach grandchildren.
+        detached: platform !== "win32",
         env: { ...env, ...(command.env || {}) }
       });
       children.add(child); trackChild(child);
       let out = "", err = "", done = false;
-      const timer = setTimeout(() => { try { child.kill("SIGTERM"); } catch { /* Exited. */ } finish(new Error("Control helper timed out.")); }, 8000);
-      if (timer.unref) timer.unref();
+      const killTree = (force) => killChildTree(child, force);
+      // Safety timer is not unref'd: it must fire even if nothing else
+      // keeps the loop alive, and it escalates to a forced tree kill.
+      const timer = setTimeout(() => {
+        killTree(false);
+        setTimeout(() => killTree(true), 1000);
+        finish(new Error("Control helper timed out."));
+      }, 8000);
       const finish = (error, value) => {
         if (done) return; done = true; clearTimeout(timer); children.delete(child);
+        // Helper exited (or timed out): reap any grandchild it left
+        // in its group/tree, escalating to a forced kill. On the
+        // timeout path killTree already ran; repeating is harmless.
+        killTree(false);
+        setTimeout(() => killTree(true), 1000);
+        // A grandchild inheriting the pipes must not keep this promise
+        // (or the process) hanging after the helper itself exited.
+        try { child.stdout?.destroy(); child.stderr?.destroy(); } catch { /* Closed. */ }
         if (error) reject(error); else resolve(value);
       };
       if (child.stdout) child.stdout.on("data", (chunk) => { out = (out + chunk).slice(0, 4000); });
@@ -390,7 +434,7 @@ function createControlService(deps = {}) {
         const name = cleanText(args.app, 80).toLowerCase();
         const command = (APP_ALLOW[platform] || {})[name];
         if (!command) throw new Error(`App is not in the launch allowlist: ${Object.keys(APP_ALLOW[platform] || {}).join(", ") || "none"}`);
-        const child = spawnImpl(command, [], { shell: false, detached: false, stdio: "ignore", windowsHide: false });
+        const child = spawnImpl(command, [], { shell: false, detached: platform !== "win32", stdio: "ignore", windowsHide: false });
         children.add(child); trackChild(child);
         child.once("exit", () => children.delete(child));
         child.once("error", () => children.delete(child));

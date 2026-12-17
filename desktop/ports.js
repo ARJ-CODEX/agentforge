@@ -280,8 +280,11 @@ class PortManager {
   }
   validateCwd(cwd) {
     const value = cleanText(cwd, 1000);
-    if (!value || !path.isAbsolute(value)) throw new Error("Choose an absolute project folder.");
-    const resolved = path.resolve(value);
+    // Use the target platform's path rules (long/non-ASCII Windows
+    // paths, drive letters, UNC) even when tests run on Linux.
+    const pathImpl = this.platform === "win32" ? path.win32 : path;
+    if (!value || !pathImpl.isAbsolute(value)) throw new Error("Choose an absolute project folder.");
+    const resolved = pathImpl.resolve(value);
     const blocked = this.platform === "win32"
       ? /^[a-z]:\\(windows|program files|program files \(x86\))($|\\)/i
       : /^\/(etc|usr|sys|proc|dev|boot|sbin|bin)($|\/)/;
@@ -351,7 +354,11 @@ class PortManager {
     return this.publicServer(record);
   }
   killChildTree(child, force = false) {
-    if (!child || child.exitCode !== null || child.killed && force === false) return;
+    // Even when the direct child already exited, its process group /
+    // tree may still hold grandchildren (e.g. a dev server that forked
+    // a watcher then died). Always signal the group/tree; gating on
+    // exitCode/killed orphaned those grandchildren (2026-12-17).
+    if (!child || !child.pid) return;
     try {
       if (this.platform === "win32" && child.pid) {
         const killer = this.spawn("taskkill.exe", ["/PID", String(child.pid), "/T", ...(force ? ["/F"] : [])], { shell: false, windowsHide: true, stdio: "ignore" });
@@ -363,9 +370,36 @@ class PortManager {
     } catch { /* Process may already have exited. */ }
   }
   async stopRecord(record, reason = "stopped") {
-    if (!record || !record.child || record.child.exitCode !== null) {
+    // Concurrent stopDevServer/stopForward/killSwitch calls join one
+    // stop instead of racing timers and status writes.
+    if (record && record.stopPromise) return record.stopPromise;
+    const promise = this.stopRecordOnce(record, reason);
+    if (record) {
+      record.stopPromise = promise;
+      promise.catch(() => {}).finally(() => {
+        if (record.stopPromise === promise) record.stopPromise = null;
+      });
+    }
+    return promise;
+  }
+  async stopRecordOnce(record, reason = "stopped") {
+    if (!record || !record.child) {
       if (record) { record.status = "stopped"; record.stoppedAt = Date.now(); }
       return record ? this.publicServer(record) : null;
+    }
+    // exitCode stays null when the parent died by signal; checking it
+    // alone sent signal-killed parents down the slow path waiting for
+    // an "exit" event that had already fired.
+    if (record.child.exitCode !== null || record.child.signalCode) {
+      // Parent already exited: still reap any orphaned grandchildren
+      // in its process group / tree, then settle without hanging on
+      // pipes they may hold.
+      this.killChildTree(record.child, false);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      this.killChildTree(record.child, true);
+      record.status = "stopped"; record.stoppedAt = Date.now();
+      this.audit(`${record.kind}-stop`, { port: record.port, message: `${record.name}: ${reason} (parent already exited)` });
+      return this.publicServer(record);
     }
     record.status = "stopping";
     this.killChildTree(record.child, false);
@@ -374,8 +408,13 @@ class PortManager {
       const finish = () => {
         if (!settled) { settled = true; clearTimeout(timer); clearInterval(poll); resolve(); }
       };
+      // Hard settle: SIGTERM, escalate to SIGKILL after 2.5s, and
+      // resolve 700ms later even if no exit event ever arrives (a
+      // pipe-holding grandchild must not hang the stop forever).
       const timer = setTimeout(() => { this.killChildTree(record.child, true); setTimeout(finish, 700); }, 2500);
-      const poll = setInterval(() => { if (record.child.exitCode !== null) finish(); }, 50);
+      const poll = setInterval(() => {
+        if (record.child.exitCode !== null || record.child.signalCode) finish();
+      }, 50);
       poll.unref?.();
       record.child.once("exit", finish);
     });
@@ -594,7 +633,7 @@ class PortManager {
     if (record.server) {
       for (const socket of [...record.sockets]) socket.destroy();
       await new Promise((resolve) => {
-        const timer = setTimeout(resolve, 1000); timer.unref?.();
+        const timer = setTimeout(resolve, 1000);
         record.server.close(() => { clearTimeout(timer); resolve(); });
       });
     }
@@ -622,8 +661,28 @@ class PortManager {
     const forwardIds = [...this.forwards.keys()];
     for (const timer of this.healthTimers.values()) clearInterval(timer);
     this.healthTimers.clear();
-    await Promise.allSettled(forwardIds.map((id) => this.stopForward(id, "kill switch")));
-    await Promise.allSettled(serverIds.map((id) => this.stopDevServer(id)));
+    const stopping = (async () => {
+      await Promise.allSettled(forwardIds.map((id) => this.stopForward(id, "kill switch")));
+      await Promise.allSettled(serverIds.map((id) => this.stopDevServer(id)));
+    })();
+    // Hard settle: each stop is bounded, but killSwitch itself must
+    // never hang the quit path. On timeout, force-kill every tree
+    // still registered and clear the registries.
+    let settled = true;
+    let hardTimer = null;
+    await Promise.race([
+      stopping,
+      new Promise((resolve) => { hardTimer = setTimeout(() => { settled = false; resolve(); }, 6000); })
+    ]);
+    clearTimeout(hardTimer);
+    if (!settled) {
+      for (const record of [...this.servers.values(), ...this.forwards.values()]) {
+        if (record.child) this.killChildTree(record.child, true);
+        if (record.expiryTimer) clearTimeout(record.expiryTimer);
+        record.status = "stopped"; record.stoppedAt = Date.now();
+      }
+      this.servers.clear(); this.forwards.clear();
+    }
     for (const socket of [...this.sockets]) socket.destroy();
     this.sockets.clear();
     this.audit("ports-kill-switch", { message: "All managed servers, forwards, tunnels, sockets, and timers stopped" });

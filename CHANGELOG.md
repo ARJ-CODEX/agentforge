@@ -1,5 +1,12 @@
 # Changelog
 
+Official downloads: https://github.com/ARJ-CODEX/agentforge/releases
+
+## 1.1.1 — 2026-12-17
+
+- Windows/desktop hardening (MiniMax desktop lessons): process-tree cleanup now escalates correctly (the old SIGKILL escalation was dead code), orphaned grandchildren of exited dev servers are reaped, control helpers tree-kill on timeout, the window clamps to the work area at 150-200% DPI scaling, and dev-server folders accept long/non-ASCII paths while Windows system folders stay blocked. Windows ZIP remains unsigned with no installer/auto-updater; rollback is keeping the previous unzipped folder. Not yet run on a real Windows host.
+- Back law: Android hardware Back now goes through the in-page back logic (dirty dialogs and Code Studio drafts ask before discarding) and asks Stay/Exit on the main screen instead of leaving silently. Desktop window close asks Stay/Exit too, warning when an agent run is active or drafts are unsaved; only the confirmed Exit closes the window.
+
 ## Unreleased
 - Re-review 4 fixes: rule normalization never slices away a deny/ask placed after many allows (app wrapper and core scan the full list; allows are dropped first); secret-like MCP arguments keep the secret flag through the app wrapper, get a one-time approval nonce so redacted secrets cannot collide, and the argument digest covers the full argument set; pending tool approvals are now published to the paired companion phone and a phone decision resolves them once (secret approvals stay desktop-only); starting the companion bridge in LAN mode requires native main-process approval. App permission wrapper extracted to the permission runtime with behavioral tests; golden vectors expanded with >100-rule, parent-deny, and secret-ledger cases. Service worker cache v26.
 

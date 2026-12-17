@@ -1935,7 +1935,7 @@
     async initialize(signal) {
       const result = await this.request("initialize", {
         protocolVersion: "2025-03-26", capabilities: {},
-        clientInfo: { name: "AgentForge", version: "1.1.0" }
+        clientInfo: { name: "AgentForge", version: "1.1.1" }
       }, signal);
       this.protocolVersion = str(result && result.protocolVersion, 40, "2025-03-26");
       await this.request("notifications/initialized", {}, signal).catch(() => null);

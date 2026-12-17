@@ -1346,7 +1346,14 @@
         closed = true;
         document.removeEventListener("keydown", onKeydown, true);
         if (options.onClose) { try { options.onClose(); } catch { /* Cleanup must not block closing. */ } }
-        if (previouslyFocused && previouslyFocused.focus && document.contains(previouslyFocused)) previouslyFocused.focus();
+        // Dismissal (Escape / backdrop / Back / close button) is not a
+        // choice: notify so e.g. the exit prompt can clear its open
+        // flag instead of staying "open" forever after Escape.
+        if (options.onDismiss) { try { options.onDismiss(); } catch { /* Cleanup must not block closing. */ } }
+        const returnTarget = previouslyFocused && previouslyFocused.focus &&
+          previouslyFocused !== document.body && document.contains(previouslyFocused) &&
+          !backdrop.contains(previouslyFocused) ? previouslyFocused : null;
+        if (returnTarget) returnTarget.focus();
         const delay = immediate ? 0 : exitDelay(190);
         if (!delay) { backdrop.remove(); return; }
         backdrop.classList.add("modal-closing");
@@ -1361,9 +1368,18 @@
       if (event.key === "Tab") {
         const focusable = $$("button,input,select,textarea,a[href],[tabindex]:not([tabindex='-1'])", modal)
           .filter((node) => !node.disabled && node.getClientRects().length);
-        if (!focusable.length) return;
+        if (!focusable.length) { event.preventDefault(); return; }
         const first = focusable[0], last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        const index = focusable.indexOf(document.activeElement);
+        if (index === -1) {
+          // Focus escaped (or never entered) the dialog: trap it back
+          // to the safe initial target instead of letting Tab roam
+          // the page behind the modal.
+          event.preventDefault();
+          const safe = modal.querySelector("[data-safe-choice='true']");
+          (event.shiftKey ? last : (safe || first)).focus();
+        }
+        else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }
     }
@@ -1371,10 +1387,19 @@
     document.addEventListener("keydown", onKeydown, true);
     modalStack.push(entry);
     modalCleanup = entry;
-    requestAnimationFrame(() => {
-      const target = $("input,textarea,select", content) || close;
-      if (target && modalStack[modalStack.length - 1] === entry) target.focus();
-    });
+    const focusInitial = () => {
+      if (modalStack[modalStack.length - 1] !== entry) return;
+      if (modal.contains(document.activeElement)) return;
+      const target = options.initialFocus && document.contains(options.initialFocus)
+        ? options.initialFocus
+        : $("input,textarea,select", content) || close;
+      if (target) target.focus();
+    };
+    // Focus now (rAF can be delayed or never fire in a backgrounded
+    // or headless window, leaving focus behind the modal), then
+    // again next frame in case layout/animation moved it.
+    focusInitial();
+    requestAnimationFrame(focusInitial);
     return modal;
   }
   function closeModal(force = false, immediate = false) {
@@ -1392,18 +1417,31 @@
     content.append(el("p", "choice-message", message));
     const row = el("div", "row");
     let acted = false;
-    for (const [label, className, action] of choices) {
-      row.append(button(label, className, () => {
+    let safeButton = null;
+    choices.forEach(([label, className, action], index) => {
+      const choiceButton = button(label, className, () => {
         if (acted) return;
         acted = true;
         const entry = modalStack[modalStack.length - 1];
         if (entry && label === "Discard changes") entry.isDiscardChoice = true;
         closeModal(true);
         action();
-      }));
-    }
+      });
+      // The first choice is the safe default in every caller
+      // (Stay / Cancel / Later): it receives initial focus so Enter
+      // or Space can never trigger Exit/Discard by accident.
+      if (index === 0) { choiceButton.dataset.safeChoice = "true"; safeButton = choiceButton; }
+      row.append(choiceButton);
+    });
     content.append(row);
-    return openModal(title, content);
+    const onDismiss = nested && typeof nested === "object" ? nested.onDismiss : null;
+    return openModal(title, content, {
+      initialFocus: safeButton,
+      // Escape/backdrop/Back/close-button dismissal counts as the
+      // safe choice for state purposes, but only when no explicit
+      // choice was clicked.
+      onDismiss: () => { if (!acted && onDismiss) onDismiss(); }
+    });
   }
   function confirmAction(title, message, confirmLabel, action) {
     showChoice(title, message, [
@@ -3069,7 +3107,7 @@
   }
   function companionSnapshot() {
     return {
-      desktopName: state.companion.desktopName, version: "1.1.0",
+      desktopName: state.companion.desktopName, version: "1.1.1",
       agents: state.agents.map((agent) => ({ id: agent.id, name: agent.name, role: agent.role })),
       tasks: state.tasks.slice(0, 100).map((task) => ({ id: task.id, title: task.title, status: task.status || "open" })),
       approvals: (getCompanionApprovals() ? getCompanionApprovals().list() : [])
@@ -6377,5 +6415,54 @@
     }
     processMediaQueue();
   }
+
+  /* ---- Back law (2026-12-17) ----
+     Android hardware Back and desktop window close ask Stay/Exit at the
+     root; internal Back is immediate unless a modal has unsaved changes
+     or Code Studio drafts are dirty (existing guards), and the exit
+     prompt warns when a run is active or drafts are unsaved. */
+  let exitPromptOpen = false;
+  function doExitApp() {
+    save(true);
+    if (window.agentForgeDesktop && window.agentForgeDesktop.confirmExit) {
+      window.agentForgeDesktop.confirmExit(); return;
+    }
+    const capApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if (capApp && capApp.exitApp) capApp.exitApp();
+  }
+  window.__arjRequestExit = function () {
+    if (exitPromptOpen) return "handled";
+    const warnings = [];
+    if (activeRun) warnings.push("an agent run is still active and will be stopped");
+    if (codeDirtyFiles().length) warnings.push("Code Studio has unsaved drafts (autosaved locally for recovery)");
+    if (modalCleanup) warnings.push("a dialog is open and any unsaved changes in it will be lost");
+    const message = warnings.length
+      ? "Exit AgentForge? Note: " + warnings.join("; ") + "."
+      : "Exit AgentForge?";
+    exitPromptOpen = true;
+    showChoice("Exit AgentForge?", message, [
+      ["Stay", "primary-button", () => { exitPromptOpen = false; }],
+      ["Exit", "danger-button", () => { exitPromptOpen = false; doExitApp(); }]
+    ], { onDismiss: () => { exitPromptOpen = false; } });
+    return "handled";
+  };
+  window.__arjBack = function () {
+    if (exitPromptOpen) return "handled";
+    if (modalCleanup) { modalCleanup.requestClose(); return "handled"; }
+    if ($(".sidebar").classList.contains("open")) { closeDrawer(true); return "handled"; }
+    if (viewHistory.length > 1 || currentView !== "chat") { goBack(); return "handled"; }
+    return window.__arjRequestExit();
+  };
+  /* Capacitor Android: registering a backButton listener stops the
+     default history/exit behavior, so hardware Back (including with a
+     dirty modal open) always goes through __arjBack above. */
+  (function registerCapacitorBack(attempt) {
+    const capApp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if (capApp && capApp.addListener) {
+      capApp.addListener("backButton", () => window.__arjBack());
+    } else if (attempt < 20 && window.Capacitor) {
+      setTimeout(() => registerCapacitorBack(attempt + 1), 250);
+    }
+  })(0);
   init();
 })();

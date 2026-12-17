@@ -11,29 +11,88 @@ const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
 
 let mainWindow = null;
+let allowClose = false; // set only after the user chooses Exit (Back law)
 let quitting = false;
 const childProcesses = new Set();
+const childExitedAt = new Map();
 
+function pruneExitedChildren() {
+  // Exited parents stay tracked briefly: their process group/tree
+  // may still hold grandchildren that only a tree kill can reap.
+  // Prune after a minute so helper-heavy sessions cannot leak.
+  const cutoff = Date.now() - 60000;
+  for (const [child, at] of childExitedAt) {
+    if (at < cutoff) { childExitedAt.delete(child); childProcesses.delete(child); }
+  }
+}
 function trackChildProcess(child) {
   if (!child || typeof child.kill !== "function") return child;
+  pruneExitedChildren();
   childProcesses.add(child);
-  child.once("exit", () => childProcesses.delete(child));
-  child.once("error", () => childProcesses.delete(child));
+  child.once("exit", () => childExitedAt.set(child, Date.now()));
+  child.once("error", () => childExitedAt.set(child, Date.now()));
   return child;
 }
-function stopChildProcesses() {
-  for (const child of [...childProcesses]) {
-    try {
-      if (!child.killed) child.kill("SIGTERM");
-    } catch { /* Process may already have exited. */ }
-  }
-  const timer = setTimeout(() => {
-    for (const child of [...childProcesses]) {
-      try { if (!child.killed) child.kill("SIGKILL"); } catch { /* Already exited. */ }
+/* Tree kill (MiniMax desktop lesson, 2026-12-17): child.kill() only
+   signals the direct child, and child.killed is set by the first
+   kill() call, so gating escalation on !child.killed made SIGKILL
+   dead code. Gate on exitCode/signalCode instead. Windows has no
+   process groups: taskkill /T walks the tree (a Job Object with
+   KILL_ON_JOB_CLOSE would need a native module and is not claimed).
+   POSIX: signal the child's process group when it leads one. */
+function killChildTree(child, force = false, spawnImpl) {
+  if (!child || !child.pid) return;
+  const exited = child.exitCode !== null && child.exitCode !== undefined ||
+    child.signalCode !== null && child.signalCode !== undefined;
+  try {
+    if (process.platform === "win32") {
+      // Even an exited parent gets taskkill /T: grandchildren may
+      // still be in its tree (if the PID is already gone taskkill
+      // simply fails; reparented grandchildren are a documented
+      // residual risk without a Job Object).
+      const spawnFn = spawnImpl || require("node:child_process").spawn;
+      const killer = spawnFn("taskkill.exe",
+        ["/PID", String(child.pid), "/T", ...(force ? ["/F"] : [])],
+        { shell: false, windowsHide: true, stdio: "ignore" });
+      killer.once("error", () => { try { child.kill(force ? "SIGKILL" : "SIGTERM"); } catch { /* Exited. */ } });
+    } else {
+      try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); }
+      catch { if (!exited) child.kill(force ? "SIGKILL" : "SIGTERM"); }
     }
-    childProcesses.clear();
-  }, 1500);
-  timer.unref();
+  } catch { /* Process may already have exited. */ }
+}
+function stopChildProcesses() {
+  pruneExitedChildren();
+  // Snapshot: children tracked after this call must not be killed by
+  // this call's escalation timer.
+  const targets = [...childProcesses];
+  for (const child of targets) killChildTree(child, false);
+  if (!targets.length) return Promise.resolve();
+  // No unref(): a safety escalation timer must keep the process alive
+  // until it fires. The returned promise resolves only after the
+  // forced tree kill, so before-quit can wait for real reaping
+  // instead of abandoning SIGTERM-ignoring trees mid-escalation.
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      for (const child of targets) {
+        killChildTree(child, true);
+        childProcesses.delete(child);
+        childExitedAt.delete(child);
+      }
+      resolve();
+    }, 1200);
+  });
+}
+/* DPI/small-display clamp: at 150-200% scaling the work area in DIP
+   shrinks; a fixed 900x640 minimum could exceed it and push controls
+   off-screen. Clamp initial and minimum size to the work area. */
+function windowSizeForWorkArea(workArea) {
+  const width = Math.max(320, Number(workArea && workArea.width) || 1280);
+  const height = Math.max(320, Number(workArea && workArea.height) || 800);
+  return {
+    width: Math.min(1280, width), height: Math.min(860, height),
+    minWidth: Math.min(900, width), minHeight: Math.min(640, height)
+  };
 }
 
 /* Desktop companion bridge.
@@ -46,7 +105,7 @@ function stopChildProcesses() {
 const bridge = {
   server: null, host: "127.0.0.1", port: 47831, pairing: null,
   requests: new Map(), tokens: new Map(), attempts: new Map(),
-  snapshot: { desktopName: "AgentForge Desktop", version: "1.1.0", agents: [], tasks: [], approvals: [], updatedAt: 0 },
+  snapshot: { desktopName: "AgentForge Desktop", version: "1.1.1", agents: [], tasks: [], approvals: [], updatedAt: 0 },
   taskQueue: [], approvalDecisions: [], fileQueue: []
 };
 // Bounded queues (N4): a paired/compromised phone must not grow desktop
@@ -272,7 +331,7 @@ function updateBridgeSnapshot(snapshot) {
   if (snapshot && typeof snapshot === "object") {
     bridge.snapshot = {
       desktopName: String(snapshot.desktopName || "AgentForge Desktop").slice(0, 80),
-      version: String(snapshot.version || "1.1.0").slice(0, 40),
+      version: String(snapshot.version || "1.1.1").slice(0, 40),
       agents: Array.isArray(snapshot.agents) ? snapshot.agents.slice(0, 100) : [],
       tasks: Array.isArray(snapshot.tasks) ? snapshot.tasks.slice(0, 100) : [],
       approvals: Array.isArray(snapshot.approvals) ? snapshot.approvals.slice(0, 100) : [],
@@ -283,6 +342,11 @@ function updateBridgeSnapshot(snapshot) {
 }
 function registerBridgeIpc() {
   const guard = (handler) => (event, ...args) => { assertRenderer(event); return handler(...args); };
+  ipcMain.handle("agentforge-confirm-exit", guard(() => {
+    allowClose = true;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    return true;
+  }));
   ipcMain.handle("agentforge-bridge-start", guard((options) => startBridge(options || {}, { confirmAction: nativeConfirmAction })));
   ipcMain.handle("agentforge-bridge-stop", guard(() => stopBridge()));
   ipcMain.handle("agentforge-bridge-status", guard(() => publicBridgeStatus()));
@@ -590,11 +654,9 @@ function isAllowedNavigation(url) {
   } catch { return false; }
 }
 function createWindow() {
+  const workArea = screen ? screen.getPrimaryDisplay().workAreaSize : null;
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 900,
-    minHeight: 640,
+    ...windowSizeForWorkArea(workArea),
     show: false,
     backgroundColor: "#0b0b0f",
     autoHideMenuBar: true,
@@ -618,10 +680,23 @@ function createWindow() {
     if (!isAllowedNavigation(url)) event.preventDefault();
   });
   mainWindow.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  /* Back law (2026-12-17): closing the desktop window asks Stay/Exit
+     in the page first; only the confirmed Exit IPC sets allowClose. */
+  mainWindow.on("close", (event) => {
+    if (allowClose || quitting) return;
+    event.preventDefault();
+    mainWindow.webContents.executeJavaScript(
+      "window.__arjRequestExit ? window.__arjRequestExit() : null").catch(() => {});
+  });
   mainWindow.on("closed", () => { destroyAllBrowserViews(); mainWindow = null; });
   mainWindow.loadFile(path.join(appRoot(), "index.html"));
   if (process.env.AGENTFORGE_SMOKE_TEST === "1") {
     mainWindow.webContents.once("did-finish-load", async () => {
+      const smokeZoom = Number(process.env.AGENTFORGE_SMOKE_ZOOM);
+      if (smokeZoom >= 0.5 && smokeZoom <= 3) {
+        mainWindow.webContents.setZoomFactor(smokeZoom);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      }
       try {
         const result = await mainWindow.webContents.executeJavaScript("({ title: document.title, skills: document.body.textContent.includes('Skills'), intensity: document.body.textContent.includes('Work intensity'), overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, browser: Boolean(window.AgentForgeBrowser && window.agentForgeDesktop?.browser) })");
         if (process.env.AGENTFORGE_BROWSER_SMOKE_URL) {
@@ -669,17 +744,32 @@ if (app && !singleInstance) {
   });
 }
 let quitCleanupDone = false;
+let quitCleanupStarted = false;
 if (app) app.on("before-quit", (event) => {
   quitting = true;
-  if (portManager) portManager.killSwitch().catch(() => {});
+  if (quitCleanupDone) return;
+  // Always wait (bounded) for cleanup: previously an empty tracked-
+  // child set let the app quit immediately, abandoning killSwitch
+  // before its SIGKILL escalation could reap a stubborn dev-server
+  // tree, and the fixed 2s wait was shorter than that escalation.
+  event.preventDefault();
+  if (quitCleanupStarted) return;
+  quitCleanupStarted = true;
   if (controlService) controlService.dispose();
   updateControlIndicator(null);
   destroyAllBrowserViews();
   stopBridge();
-  if (quitCleanupDone || childProcesses.size === 0) { stopChildProcesses(); return; }
-  event.preventDefault();
-  stopChildProcesses();
-  setTimeout(() => { quitCleanupDone = true; app.quit(); }, 1600);
+  const jobs = [stopChildProcesses()];
+  if (portManager) jobs.push(portManager.killSwitch().catch(() => {}));
+  let hardTimer = null;
+  Promise.race([
+    Promise.allSettled(jobs),
+    new Promise((resolve) => { hardTimer = setTimeout(resolve, 7000); })
+  ]).then(() => {
+    clearTimeout(hardTimer);
+    quitCleanupDone = true;
+    app.quit();
+  });
 });
 if (app) app.on("window-all-closed", () => {
   stopChildProcesses();
@@ -687,4 +777,4 @@ if (app) app.on("window-all-closed", () => {
 });
 process.on("SIGTERM", () => { stopChildProcesses(); if (app) app.quit(); });
 process.on("SIGINT", () => { stopChildProcesses(); if (app) app.quit(); });
-module.exports = { assertRenderer, normalizeBrowserUrl, isAllowedNavigation, trackChildProcess, stopChildProcesses, startBridge, stopBridge, publicBridgeStatus, handleBridgeRequest, approvePairing, revokePairing, updateBridgeSnapshot, getControlService, getPortManager };
+module.exports = { killChildTree, windowSizeForWorkArea, assertRenderer, normalizeBrowserUrl, isAllowedNavigation, trackChildProcess, stopChildProcesses, startBridge, stopBridge, publicBridgeStatus, handleBridgeRequest, approvePairing, revokePairing, updateBridgeSnapshot, getControlService, getPortManager };
