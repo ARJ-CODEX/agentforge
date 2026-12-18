@@ -2,8 +2,9 @@
 let electron = {};
 try { electron = require("electron"); } catch { electron = {}; }
 const { app, BrowserWindow, WebContentsView, shell, session, ipcMain, clipboard, desktopCapturer, globalShortcut, screen, dialog } = typeof electron === "object" ? electron : {};
-const { createControlService, redact: redactControl } = require("./control");
+const { createControlService, redact: redactControl, isPrivateHostname, isLoopbackHostname } = require("./control");
 const { PortManager } = require("./ports");
+const { createCodeRunner } = require("./code-runner");
 const http = require("node:http");
 const crypto = require("node:crypto");
 const path = require("node:path");
@@ -46,16 +47,25 @@ function killChildTree(child, force = false, spawnImpl) {
     child.signalCode !== null && child.signalCode !== undefined;
   try {
     if (process.platform === "win32") {
-      // Even an exited parent gets taskkill /T: grandchildren may
-      // still be in its tree (if the PID is already gone taskkill
-      // simply fails; reparented grandchildren are a documented
-      // residual risk without a Job Object).
+      // Exited parents get taskkill /T only inside a short grace
+      // window: grandchildren may still be in the tree, but an old
+      // PID may have been reused by an unrelated process tree.
+      let exitedAt = childExitedAt.get(child) || 0;
+      // Missing exitedAt (exit event raced tracking) must not orphan
+      // grandchildren: start the grace window at first observation.
+      if (exited && !exitedAt) { exitedAt = Date.now(); childExitedAt.set(child, exitedAt); }
+      if (exited && Date.now() - exitedAt > 5000) return;
       const spawnFn = spawnImpl || require("node:child_process").spawn;
       const killer = spawnFn("taskkill.exe",
         ["/PID", String(child.pid), "/T", ...(force ? ["/F"] : [])],
         { shell: false, windowsHide: true, stdio: "ignore" });
       killer.once("error", () => { try { child.kill(force ? "SIGKILL" : "SIGTERM"); } catch { /* Exited. */ } });
     } else {
+      // Same PID-reuse grace on POSIX: an exited leader's group id
+      // may have been recycled; only signal it briefly after exit.
+      let exitedAt = childExitedAt.get(child) || 0;
+      if (exited && !exitedAt) { exitedAt = Date.now(); childExitedAt.set(child, exitedAt); }
+      if (exited && Date.now() - exitedAt > 5000) return;
       try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); }
       catch { if (!exited) child.kill(force ? "SIGKILL" : "SIGTERM"); }
     }
@@ -67,19 +77,45 @@ function stopChildProcesses() {
   // this call's escalation timer.
   const targets = [...childProcesses];
   for (const child of targets) killChildTree(child, false);
-  if (!targets.length) return Promise.resolve();
+  if (!targets.length) return Promise.resolve(true);
   // No unref(): a safety escalation timer must keep the process alive
   // until it fires. The returned promise resolves only after the
   // forced tree kill, so before-quit can wait for real reaping
   // instead of abandoning SIGTERM-ignoring trees mid-escalation.
   return new Promise((resolve) => {
-    setTimeout(() => {
+    setTimeout(async () => {
+      for (const child of targets) killChildTree(child, true);
+      /* Resolve only after reaping: wait for exit events (or PID
+         disappearance) up to a bounded deadline. */
+      const deadline = Date.now() + 3000;
+      const alive = (child) => {
+        if (child.exitCode !== null && child.exitCode !== undefined) return false;
+        if (child.signalCode !== null && child.signalCode !== undefined) return false;
+        if (!child.pid) return false;
+        // EPERM means the process exists but is not ours to signal:
+        // alive, not dead.
+        try { process.kill(child.pid, 0); return true; }
+        catch (error) { return Boolean(error && error.code === "EPERM"); }
+      };
+      while (targets.some(alive) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (targets.some(alive)) {
+        // Deadline hit with survivors: one last forced tree kill and
+        // a short final wait; resolve(false) so callers know reaping
+        // was not confirmed instead of assuming a clean stop.
+        for (const child of targets) killChildTree(child, true);
+        const finalDeadline = Date.now() + 1000;
+        while (targets.some(alive) && Date.now() < finalDeadline) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+      const reaped = !targets.some(alive);
       for (const child of targets) {
-        killChildTree(child, true);
         childProcesses.delete(child);
         childExitedAt.delete(child);
       }
-      resolve();
+      resolve(reaped);
     }, 1200);
   });
 }
@@ -105,12 +141,15 @@ function windowSizeForWorkArea(workArea) {
 const bridge = {
   server: null, host: "127.0.0.1", port: 47831, pairing: null,
   requests: new Map(), tokens: new Map(), attempts: new Map(),
-  snapshot: { desktopName: "AgentForge Desktop", version: "1.1.1", agents: [], tasks: [], approvals: [], updatedAt: 0 },
+  snapshot: { desktopName: "AgentForge Desktop", version: "1.2.7", agents: [], tasks: [], approvals: [], updatedAt: 0 },
   taskQueue: [], approvalDecisions: [], fileQueue: []
 };
 // Bounded queues (N4): a paired/compromised phone must not grow desktop
 // memory without limit; excess work is rejected with 429, never queued.
 const BRIDGE_QUEUE_CAPS = { taskQueue: 100, fileQueue: 50, approvalDecisions: 200, requests: 50 };
+// Bearer tokens expire: a leaked/old phone token must not work
+// forever. Seven days absolute, then the phone re-pairs.
+const BRIDGE_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 function bridgeEvent(type, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("agentforge-bridge-event", { type, payload });
 }
@@ -165,11 +204,25 @@ function bridgeAuth(request, scope) {
   const header = String(request.headers.authorization || "");
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   if (!token) return null;
-  const record = bridge.tokens.get(hashSecret(token));
+  const hash = hashSecret(token);
+  const record = bridge.tokens.get(hash);
   if (!record || record.status !== "approved") return null;
+  if (!record.expiresAt || record.expiresAt <= Date.now()) {
+    bridge.tokens.delete(hash);
+    return null;
+  }
   if (scope && !record.scopes.includes(scope)) return null;
   record.lastSeenAt = Date.now();
   return record;
+}
+function pruneBridgeState() {
+  const now = Date.now();
+  for (const [hash, record] of bridge.tokens) {
+    if (!record.expiresAt || record.expiresAt <= now) bridge.tokens.delete(hash);
+  }
+  for (const [id, record] of bridge.requests) {
+    if (record.status === "pending" && record.expiresAt < now) bridge.requests.delete(id);
+  }
 }
 function publicBridgeStatus() {
   return {
@@ -181,9 +234,9 @@ function publicBridgeStatus() {
   };
 }
 async function handleBridgeRequest(request, response) {
-  if (request.method === "OPTIONS") { sendJson(request, response, 204, {}); return; }
-  const url = new URL(request.url || "/", "http://localhost");
   try {
+    if (request.method === "OPTIONS") { sendJson(request, response, 204, {}); return; }
+    const url = new URL(request.url || "/", "http://localhost");
     if (request.method === "POST" && url.pathname === "/v1/pairing/requests") {
       const remote = request.socket.remoteAddress || "unknown";
       const attempts = (bridge.attempts.get(remote) || []).filter((at) => Date.now() - at < 600000);
@@ -250,7 +303,21 @@ async function handleBridgeRequest(request, response) {
       const auth = bridgeAuth(request, "approvals");
       if (!auth) { sendJson(request, response, 401, { error: "Pairing token lacks approvals scope or was revoked." }); return; }
       const body = await readJson(request, 16384);
-      const decision = { id: approvalMatch[1], approved: body.approved === true, source: auth.deviceName, createdAt: Date.now() };
+      const approvalId = decodeURIComponent(approvalMatch[1]).slice(0, 128);
+      // Replay guard: the first decision for an approval id wins;
+      // a second (replayed or flipped) decision is refused. When the
+      // desktop has published pending approvals, unknown ids 404.
+      const known = Array.isArray(bridge.snapshot.approvals) ? bridge.snapshot.approvals : [];
+      if (known.length && !known.some((item) => item && String(item.id) === approvalId)) {
+        sendJson(request, response, 404, { error: "Approval not found or already decided." }); return;
+      }
+      if (bridge.approvalDecisions.some((item) => item.id === approvalId)) {
+        sendJson(request, response, 409, { error: "Approval already decided; replay refused." }); return;
+      }
+      const decision = {
+        id: approvalId, approved: body.approved === true, source: auth.deviceName,
+        createdAt: Date.now(), nonce: crypto.randomUUID()
+      };
       bridge.approvalDecisions.push(decision);
       if (bridge.approvalDecisions.length > BRIDGE_QUEUE_CAPS.approvalDecisions) {
         bridge.approvalDecisions.splice(0, bridge.approvalDecisions.length - BRIDGE_QUEUE_CAPS.approvalDecisions);
@@ -278,11 +345,21 @@ async function handleBridgeRequest(request, response) {
     sendJson(request, response, 400, { error: String(error.message || "Bridge request failed.").slice(0, 300) });
   }
 }
-function stopBridge() {
+function stopBridge(options = {}) {
   return new Promise((resolve) => {
     bridge.pairing = null;
+    if (options.clearTokens) {
+      // Explicit stop / kill switch revokes every bearer token, so a
+      // later restart cannot silently revive old pairings. The
+      // internal restart inside startBridge keeps them.
+      bridge.tokens.clear();
+      bridge.requests.clear();
+    }
     if (!bridge.server) { resolve(publicBridgeStatus()); return; }
     const server = bridge.server; bridge.server = null;
+    if (typeof server.closeAllConnections === "function") {
+      try { server.closeAllConnections(); } catch { /* Gone. */ }
+    }
     server.close(() => resolve(publicBridgeStatus()));
     setTimeout(() => resolve(publicBridgeStatus()), 1000).unref();
   });
@@ -306,7 +383,18 @@ async function startBridge(options = {}, deps = {}) {
       expiresAt: Math.min(Date.now() + 600000, Number(options.expiresAt) || Date.now() + 600000)
     };
     if (!/^[a-f0-9]{64}$/.test(bridge.pairing.codeHash)) { reject(new Error("Pairing code hash is invalid.")); return; }
-    bridge.server = http.createServer((request, response) => { handleBridgeRequest(request, response); });
+    pruneBridgeState();
+    bridge.server = http.createServer((request, response) => {
+      handleBridgeRequest(request, response).catch(() => {
+        try { if (!response.headersSent) sendJson(request, response, 400, { error: "Bridge request failed." }); }
+        catch { response.destroy(); }
+      });
+    });
+    bridge.server.headersTimeout = 10000;
+    bridge.server.requestTimeout = 60000;
+    bridge.server.keepAliveTimeout = 5000;
+    bridge.server.maxConnections = 50;
+    bridge.server.on("clientError", (_error, socket) => { try { socket.destroy(); } catch { /* Gone. */ } });
     bridge.server.once("error", reject);
     bridge.server.listen(bridge.port, bridge.host, () => resolve(publicBridgeStatus()));
   }));
@@ -314,10 +402,26 @@ async function startBridge(options = {}, deps = {}) {
 function approvePairing(requestId, approved) {
   const record = bridge.requests.get(String(requestId || ""));
   if (!record) return publicBridgeStatus();
-  if (!approved) { record.status = "declined"; return publicBridgeStatus(); }
+  if (!approved) {
+    if (record.status === "pending") record.status = "declined";
+    return publicBridgeStatus();
+  }
+  // Replay guard: only a pending, unexpired request can be approved,
+  // exactly once. Re-approving must not mint a second live token.
+  if (record.status !== "pending" || record.expiresAt < Date.now()) {
+    if (record.status === "pending") record.status = "expired";
+    return publicBridgeStatus();
+  }
+  for (const [hash, existing] of bridge.tokens) {
+    if (existing.id === record.id) bridge.tokens.delete(hash);
+  }
   const token = crypto.randomBytes(32).toString("base64url");
   record.status = "approved"; record.token = token; record.lastSeenAt = Date.now();
-  bridge.tokens.set(hashSecret(token), { id: record.id, deviceName: record.deviceName, scopes: record.scopes, status: "approved", lastSeenAt: Date.now() });
+  bridge.tokens.set(hashSecret(token), {
+    id: record.id, deviceName: record.deviceName, scopes: record.scopes,
+    status: "approved", lastSeenAt: Date.now(),
+    expiresAt: Date.now() + BRIDGE_TOKEN_TTL_MS
+  });
   bridge.pairing = null;
   return publicBridgeStatus();
 }
@@ -331,7 +435,7 @@ function updateBridgeSnapshot(snapshot) {
   if (snapshot && typeof snapshot === "object") {
     bridge.snapshot = {
       desktopName: String(snapshot.desktopName || "AgentForge Desktop").slice(0, 80),
-      version: String(snapshot.version || "1.1.1").slice(0, 40),
+      version: String(snapshot.version || "1.2.7").slice(0, 40),
       agents: Array.isArray(snapshot.agents) ? snapshot.agents.slice(0, 100) : [],
       tasks: Array.isArray(snapshot.tasks) ? snapshot.tasks.slice(0, 100) : [],
       approvals: Array.isArray(snapshot.approvals) ? snapshot.approvals.slice(0, 100) : [],
@@ -348,7 +452,7 @@ function registerBridgeIpc() {
     return true;
   }));
   ipcMain.handle("agentforge-bridge-start", guard((options) => startBridge(options || {}, { confirmAction: nativeConfirmAction })));
-  ipcMain.handle("agentforge-bridge-stop", guard(() => stopBridge()));
+  ipcMain.handle("agentforge-bridge-stop", guard(() => stopBridge({ clearTokens: true })));
   ipcMain.handle("agentforge-bridge-status", guard(() => publicBridgeStatus()));
   ipcMain.handle("agentforge-bridge-snapshot", guard((snapshot) => updateBridgeSnapshot(snapshot)));
   ipcMain.handle("agentforge-bridge-approve-pairing", guard((requestId, approved) => approvePairing(requestId, approved)));
@@ -365,7 +469,13 @@ function normalizeBrowserUrl(value) {
   try {
     const url = new URL(String(value || "").slice(0, 4096));
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "";
-    if (url.protocol === "http:" && !["localhost", "127.0.0.1", "::1"].includes(url.hostname)) url.protocol = "https:";
+    // SSRF guard: LAN/link-local/cloud-metadata hosts are refused in
+    // the internal browser and for openExternal. Loopback remains
+    // for local dev servers. (DNS rebinding by a public name is not
+    // resolvable synchronously; cross-origin sensitive navigation
+    // is still blocked by isSensitiveBrowserUrl below.)
+    if (isPrivateHostname(url.hostname)) return "";
+    if (url.protocol === "http:" && !isLoopbackHostname(url.hostname)) url.protocol = "https:";
     return url.toString();
   } catch { return ""; }
 }
@@ -393,10 +503,7 @@ function isSensitiveBrowserUrl(value) {
   try {
     const url = new URL(value);
     const host = url.hostname.toLowerCase();
-    const privateHost = host === "localhost" || host === "::1" || host === "0.0.0.0" ||
-      /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) ||
-      host.endsWith(".local") || host.endsWith(".internal");
+    const privateHost = isLoopbackHostname(host) || isPrivateHostname(host);
     return privateHost || /(^|[./_-])(login|sign-?in|auth|oauth|account|wallet|checkout|payment|pay|bank|password|admin)([./_-]|$)/i.test(host + url.pathname);
   } catch { return true; }
 }
@@ -487,8 +594,19 @@ function updateControlIndicator(status) {
     controlIndicatorWindow.on("closed", () => { controlIndicatorWindow = null; });
   }
 }
-async function nativeConfirmAction({ scope, action, args, reason }) {
+let confirmChain = Promise.resolve();
+function nativeConfirmAction(request) {
+  // Serialize dialogs: overlapping approvals cannot be confused or
+  // harvested by a burst of requests, and each dialog is its own
+  // one-time decision (nonce + 2-minute expiry, checked on answer).
+  const run = confirmChain.then(() => nativeConfirmActionOnce(request));
+  confirmChain = run.catch(() => {});
+  return run;
+}
+async function nativeConfirmActionOnce({ scope, action, args, reason }) {
   if (!dialog || !mainWindow || mainWindow.isDestroyed()) return false;
+  const nonce = crypto.randomUUID();
+  const issuedAt = Date.now();
   const scrub = (value, key = "", depth = 0) => {
     if (depth > 6) return "[nested]";
     if (/(api[_-]?key|access[_-]?token|refresh[_-]?token|auth|authorization|cookie|credential|password|passwd|pwd|private[_-]?key|secret|session|token)/i.test(key)) return "[redacted-secret]";
@@ -500,8 +618,9 @@ async function nativeConfirmAction({ scope, action, args, reason }) {
     type: "warning", buttons: ["Deny", "Approve once"], defaultId: 0, cancelId: 0, noLink: true,
     title: `Approve AgentForge ${scope} action`,
     message: `${scope} · ${action}`,
-    detail: `${reason || "This action needs your approval."}\n\n${JSON.stringify(scrub(args || {}), null, 2).slice(0, 1200)}`
+    detail: `${reason || "This action needs your approval."}\n\n${JSON.stringify(scrub(args || {}), null, 2).slice(0, 1200)}\n\nApproval ${nonce.slice(0, 8)} expires in 2 minutes and works once.`
   });
+  if (Date.now() - issuedAt > 120000) return false;
   return result.response === 1;
 }
 function getControlService() {
@@ -576,8 +695,40 @@ function registerPortsIpc() {
   ipcMain.handle("agentforge-ports-start-forward", guard((options) => getPortManager().startForward(options || {})));
   ipcMain.handle("agentforge-ports-start-ssh", guard((options) => getPortManager().startSshTunnel(options || {})));
   ipcMain.handle("agentforge-ports-stop-forward", guard((id) => getPortManager().stopForward(id)));
-  ipcMain.handle("agentforge-ports-kill-switch", guard(() => getPortManager().killSwitch()));
+  ipcMain.handle("agentforge-ports-kill-switch", guard(async () => {
+    // Kill switch means no managed exposure remains: ports gateway,
+    // companion bridge on 0.0.0.0 (tokens revoked), and code runs.
+    if (codeRunner) codeRunner.cancelAll();
+    await stopBridge({ clearTokens: true });
+    return getPortManager().killSwitch();
+  }));
   ipcMain.handle("agentforge-ports-status", guard(() => getPortManager().status()));
+}
+let codeRunner = null;
+function getCodeRunner() {
+  if (!codeRunner) {
+    codeRunner = createCodeRunner({
+      confirmAction: nativeConfirmAction,
+      trackChild: trackChildProcess,
+      killTree: (child, force) => killChildTree(child, force)
+    });
+  }
+  return codeRunner;
+}
+function registerCodeIpc() {
+  ipcMain.handle("agentforge-code-run", async (event, options) => {
+    assertRenderer(event);
+    const opts = options && typeof options === "object" ? options : {};
+    return getCodeRunner().run({
+      command: opts.command, cwd: opts.cwd, workspaceRoots: opts.workspaceRoots,
+      timeoutMs: opts.timeoutMs,
+      runId: typeof opts.runId === "string" ? opts.runId.slice(0, 80) : undefined
+    });
+  });
+  ipcMain.handle("agentforge-code-cancel", (event, runId) => {
+    assertRenderer(event);
+    return getCodeRunner().cancel(String(runId || "").slice(0, 80));
+  });
 }
 function registerBrowserIpc() {
   ipcMain.handle("agentforge-browser-navigate", async (event, tabId, rawUrl) => {
@@ -672,8 +823,14 @@ function createWindow() {
     }
   });
   mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    if (details && details.reason === "clean-exit") return;
+    try { if (codeRunner) codeRunner.cancelAll(); } catch { /* best effort */ }
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.reload();
+  });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//i.test(url)) shell.openExternal(url);
+    const safe = normalizeBrowserUrl(url);
+    if (safe && /^https:/i.test(safe)) shell.openExternal(safe);
     return { action: "deny" };
   });
   mainWindow.webContents.on("will-navigate", (event, url) => {
@@ -737,6 +894,7 @@ if (app && !singleInstance) {
     registerBrowserIpc();
     registerControlIpc();
     registerPortsIpc();
+    registerCodeIpc();
     createWindow();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -758,7 +916,8 @@ if (app) app.on("before-quit", (event) => {
   if (controlService) controlService.dispose();
   updateControlIndicator(null);
   destroyAllBrowserViews();
-  stopBridge();
+  if (codeRunner) codeRunner.cancelAll();
+  stopBridge({ clearTokens: true });
   const jobs = [stopChildProcesses()];
   if (portManager) jobs.push(portManager.killSwitch().catch(() => {}));
   let hardTimer = null;
@@ -775,6 +934,49 @@ if (app) app.on("window-all-closed", () => {
   stopChildProcesses();
   if (process.platform !== "darwin" || quitting) app.quit();
 });
-process.on("SIGTERM", () => { stopChildProcesses(); if (app) app.quit(); });
-process.on("SIGINT", () => { stopChildProcesses(); if (app) app.quit(); });
-module.exports = { killChildTree, windowSizeForWorkArea, assertRenderer, normalizeBrowserUrl, isAllowedNavigation, trackChildProcess, stopChildProcesses, startBridge, stopBridge, publicBridgeStatus, handleBridgeRequest, approvePairing, revokePairing, updateBridgeSnapshot, getControlService, getPortManager };
+if (app) {
+  let fatalCleanupStarted = false;
+  const fatalCleanup = (label, error) => {
+    if (fatalCleanupStarted) return;
+    fatalCleanupStarted = true;
+    try { console.error(`AgentForge fatal ${label}:`, error && error.message ? error.message : error); } catch { /* Logging must not block cleanup. */ }
+    // A main-process crash must not orphan detached dev servers,
+    // gateways, tunnels, or code-runner trees.
+    try { if (codeRunner) codeRunner.cancelAll(); } catch { /* Continue cleanup. */ }
+    try { stopBridge({ clearTokens: true }); } catch { /* Continue cleanup. */ }
+    const jobs = [stopChildProcesses()];
+    if (portManager) jobs.push(portManager.killSwitch().catch(() => {}));
+    let hardTimer = null;
+    Promise.race([
+      Promise.allSettled(jobs),
+      new Promise((resolve) => { hardTimer = setTimeout(resolve, 7000); })
+    ]).then(() => {
+      clearTimeout(hardTimer);
+      try { app.exit(1); } catch { process.exit(1); }
+    });
+  };
+  process.on("uncaughtException", (error) => fatalCleanup("uncaughtException", error));
+  process.on("unhandledRejection", (error) => fatalCleanup("unhandledRejection", error));
+}
+let signalCleanupStarted = false;
+async function handleSignal() {
+  if (signalCleanupStarted) return;
+  signalCleanupStarted = true;
+  try {
+    if (codeRunner) codeRunner.cancelAll();
+    try { stopBridge({ clearTokens: true }); } catch { /* Continue cleanup. */ }
+    const jobs = [stopChildProcesses()];
+    if (portManager) jobs.push(portManager.killSwitch().catch(() => {}));
+    let hardTimer = null;
+    await Promise.race([
+      Promise.allSettled(jobs),
+      new Promise((resolve) => { hardTimer = setTimeout(resolve, 7000); })
+    ]);
+    clearTimeout(hardTimer);
+  } finally {
+    if (app) app.quit(); else process.exit(0);
+  }
+}
+process.on("SIGTERM", handleSignal);
+process.on("SIGINT", handleSignal);
+module.exports = { killChildTree, windowSizeForWorkArea, assertRenderer, normalizeBrowserUrl, isAllowedNavigation, trackChildProcess, stopChildProcesses, startBridge, stopBridge, publicBridgeStatus, handleBridgeRequest, approvePairing, revokePairing, updateBridgeSnapshot, getControlService, getPortManager, getCodeRunner, BRIDGE_TOKEN_TTL_MS, _bridge: bridge };
