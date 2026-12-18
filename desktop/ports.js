@@ -15,17 +15,22 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const childProcess = require("node:child_process");
+const os = require("node:os");
+const { cleanEnv, inlineCodeViolation, hasWindowsAlias, isInsideRoot, validatePathArgs, SECRET_TOKEN_RE } = require("./code-runner");
 
 const MAX_AUDIT = 300;
 const MAX_LOG_LINES = 500;
 const MAX_LOG_CHARS = 65536;
 const MAX_SERVERS = 12;
 const MAX_FORWARDS = 12;
+// npx is deliberately absent: it downloads and runs remote code.
 const DEV_EXECUTABLES = new Set([
-  "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "python", "python3", "py",
+  "node", "npm", "pnpm", "yarn", "bun", "deno", "python", "python3", "py",
   "php", "ruby", "go", "cargo", "dotnet", "java", "mvn", "gradle", "rails",
   "flask", "uvicorn", "gunicorn", "http-server", "vite", "next", "astro", "ng"
 ]);
+const MAX_GATEWAY_REQUEST_BYTES = 10 * 1024 * 1024;
+const MAX_GATEWAY_RESPONSE_BYTES = 100 * 1024 * 1024;
 
 function cleanText(value, max = 300) {
   return String(value == null ? "" : value).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
@@ -35,8 +40,18 @@ function validPort(value, { allowZero = false } = {}) {
   return Number.isInteger(port) && port >= (allowZero ? 0 : 1) && port <= 65535 ? port : 0;
 }
 function isLoopbackHost(host) {
-  const value = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
-  return value === "localhost" || value === "127.0.0.1" || value === "::1" || value.startsWith("127.");
+  const value = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (value === "localhost" || value === "::1" || value === "0:0:0:0:0:0:0:1") return true;
+  const v4 = value.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  // 127.0.0.0/8 only, each octet a plain decimal (no 0x7f / 0177 forms).
+  return Boolean(v4) && Number(v4[1]) === 127 &&
+    v4.slice(1).every((octet) => String(Number(octet)) === octet && Number(octet) <= 255);
+}
+function safeDecodeURIComponent(value) {
+  // A malformed % escape in a cookie must never throw URIError out of
+  // the gateway handler: that crashed the main process and orphaned
+  // every detached dev server it managed (MiniMax C3).
+  try { return decodeURIComponent(String(value || "")); } catch { return ""; }
 }
 function exposureFor(address) {
   const value = String(address || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -131,11 +146,48 @@ function parseCommand(command) {
   if (quote) throw new Error("Command has an unmatched quote.");
   if (current) tokens.push(current);
   if (!tokens.length || tokens.length > 40) throw new Error("Command is invalid.");
+  if (/[/\\]/.test(tokens[0])) {
+    throw new Error("Path-qualified executables are blocked; use the bare tool name so PATH resolution applies.");
+  }
   const executable = path.basename(tokens[0]).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+  if (executable === "npx") {
+    throw new Error("npx downloads and runs remote code and is blocked; use an installed project script.");
+  }
   if (!DEV_EXECUTABLES.has(executable)) {
     throw new Error(`Executable "${executable}" is not in the dev-server allowlist.`);
   }
-  return { executable: tokens[0], args: tokens.slice(1), display: raw };
+  const violation = inlineCodeViolation(executable, tokens.slice(1), { allowPythonModules: ["http.server"] });
+  if (violation) throw new Error(violation);
+  if (tokens.slice(1).some((t) => SECRET_TOKEN_RE.test(t))) {
+    throw new Error("Dev server commands naming secret files are blocked.");
+  }
+  // HOST=127.0.0.1 is forced in the environment, but an explicit
+  // --host 0.0.0.0 / -H 0.0.0.0 (vite, next dev, …) overrides it
+  // and exposes the dev server on the LAN. Loopback only.
+  const rest = tokens.slice(1);
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    let host = null;
+    if (["--host","--hostname","-H","--bind","-b","-h","-a","--address","--interface","--listen"].includes(arg)) host = rest[i + 1] ?? "";
+    else if (arg.startsWith("--host=")) host = arg.slice(7);
+    else if (arg.startsWith("--hostname=")) host = arg.slice(11);
+    else if (arg.startsWith("--bind=")) host = arg.slice(7);
+    else if (arg.startsWith("--address=")) host = arg.slice(10);
+    else if (arg.startsWith("--interface=")) host = arg.slice(12);
+    else if (arg.startsWith("--listen=")) host = arg.slice(9);
+    else if (/^-[Hhba].+/.test(arg)) host = arg.slice(2);
+    if (host !== null && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(String(host).toLowerCase())) {
+      throw new Error("Dev servers bind loopback only; --host/-H must be 127.0.0.1 or localhost (bare --host exposes the LAN and is blocked).");
+    }
+  }
+  const outArgs = tokens.slice(1);
+  // python -m http.server binds all interfaces by default; force loopback.
+  const isHttpServer = ["python","python3","py"].includes(executable) &&
+    outArgs.some((a) => a === "http.server" || /^-mhttp\.server$/.test(a) || /^-[A-Za-z]*mhttp\.server$/.test(a));
+  if (isHttpServer && !outArgs.some((a) => a === "-b" || a === "--bind" || a.startsWith("--bind=") || /^-b.+/.test(a))) {
+    outArgs.push("--bind", "127.0.0.1");
+  }
+  return { executable: tokens[0], name: executable, args: outArgs, display: raw };
 }
 function redactLog(value) {
   return String(value || "")
@@ -166,6 +218,9 @@ class PortManager {
     this.auditLog = [];
     this.healthTimers = new Map();
     this.sockets = new Set();
+    this.workspaceRoots = Array.isArray(options.workspaceRoots) ? options.workspaceRoots.slice(0, 50) : [];
+    this.killSwitchTimeoutMs = Math.max(100, Number(options.killSwitchTimeoutMs) || 6000);
+    this.pendingApprovals = new Set();
   }
   audit(action, detail = {}) {
     const entry = {
@@ -191,14 +246,21 @@ class PortManager {
       throw new Error("Native main-process approval is unavailable; action denied (fail-closed).");
     }
     const generation = this.approvalGeneration;
+    // One pending dialog per identical action: a replayed/burst
+    // request cannot stack dialogs and harvest a stray approval.
+    const approvalKey = `${action}|${JSON.stringify(detail.args || {})}`;
+    if (this.pendingApprovals.has(approvalKey)) {
+      throw new Error("An identical port approval is already pending.");
+    }
+    this.pendingApprovals.add(approvalKey);
     let confirmed = false;
     try {
       confirmed = await this.confirmAction({
-        scope: "ports", action,
+        scope: "ports", action, nonce: crypto.randomUUID(),
         reason: detail.reason || "This port action needs your approval.",
         args: detail.args || {}
       }) === true;
-    } catch { confirmed = false; }
+    } catch { confirmed = false; } finally { this.pendingApprovals.delete(approvalKey); }
     if (!confirmed || generation !== this.approvalGeneration) {
       this.audit(action, { ...detail, decision: "denied", message: generation !== this.approvalGeneration ? "Approval invalidated by kill switch" : "Denied in native dialog" });
       throw new Error("Port action denied in native approval dialog.");
@@ -278,20 +340,42 @@ class PortManager {
       request.once("error", (error) => resolve({ ok: false, protocol, host, port, latencyMs: Date.now() - started, error: cleanText(error.message, 160), checkedAt: Date.now() }));
     });
   }
-  validateCwd(cwd) {
+  validateCwd(cwd, extraRoots) {
     const value = cleanText(cwd, 1000);
     // Use the target platform's path rules (long/non-ASCII Windows
     // paths, drive letters, UNC) even when tests run on Linux.
     const pathImpl = this.platform === "win32" ? path.win32 : path;
     if (!value || !pathImpl.isAbsolute(value)) throw new Error("Choose an absolute project folder.");
+    if (hasWindowsAlias(value) || /^\\\\/.test(value)) {
+      throw new Error("Project folder uses a blocked path form (UNC/ADS/device/trailing dot).");
+    }
     const resolved = pathImpl.resolve(value);
     const blocked = this.platform === "win32"
       ? /^[a-z]:\\(windows|program files|program files \(x86\))($|\\)/i
       : /^\/(etc|usr|sys|proc|dev|boot|sbin|bin)($|\/)/;
     if (blocked.test(resolved)) throw new Error("That system folder cannot be used for a dev server.");
-    const stat = this.fs.statSync(resolved);
+    let stat;
+    try { stat = this.fs.statSync(resolved); }
+    catch { throw new Error("Project folder does not exist or is not a directory."); }
     if (!stat.isDirectory()) throw new Error("Project folder does not exist or is not a directory.");
-    return resolved;
+    // Resolve symlinks/junctions: a link inside a project must not
+    // smuggle a system folder (or escape configured roots) past the
+    // checks above, which only saw the renderer-supplied spelling.
+    let real = resolved;
+    try { real = this.fs.realpathSync(resolved); } catch { /* stat already proved it exists */ }
+    if (blocked.test(real)) throw new Error("That system folder cannot be used for a dev server.");
+    if (real === pathImpl.parse(real).root) throw new Error("Choose a project folder, not a filesystem root.");
+    const roots = [...this.workspaceRoots,
+      ...(Array.isArray(extraRoots) ? extraRoots.slice(0, 50) : [])]
+      .map((root) => { try { return this.fs.realpathSync(String(root)); } catch { return ""; } })
+      .filter(Boolean);
+    if (!roots.length) {
+      throw new Error("No workspace root is configured, so the dev server was not started (fail-closed). Add a workspace root in Settings or Code Studio project settings.");
+    }
+    if (!roots.some((root) => isInsideRoot(real, root))) {
+      throw new Error("Project folder is outside the configured workspace roots.");
+    }
+    return real;
   }
   appendLog(record, stream, chunk) {
     const text = redactLog(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : chunk);
@@ -314,16 +398,20 @@ class PortManager {
   async startDevServer(options = {}) {
     if (this.servers.size >= MAX_SERVERS) throw new Error("Dev server limit reached.");
     const parsed = parseCommand(options.command);
-    const cwd = this.validateCwd(options.cwd);
+    const cwd = this.validateCwd(options.cwd, options.workspaceRoots);
+    validatePathArgs({ args: parsed.args }, cwd,
+      [...this.workspaceRoots, ...(Array.isArray(options.workspaceRoots) ? options.workspaceRoots : [])]);
     const port = validPort(options.port, { allowZero: true });
     await this.requireNativeApproval("start-dev-server", {
       port, reason: "Start this exact dev-server command on localhost.",
       args: { command: parsed.display, cwd, port }
     });
     const id = crypto.randomUUID();
-    const env = { ...process.env, HOST: "127.0.0.1", FORCE_COLOR: "0", NO_COLOR: "1" };
+    // Dev servers get the same secret/code-hook-stripped environment
+    // as the code runner, never the full main-process environment.
+    const env = { ...cleanEnv(process.env), HOST: "127.0.0.1", FORCE_COLOR: "0", NO_COLOR: "1" };
     if (port) env.PORT = String(port);
-    const executable = this.platform === "win32" && ["npm", "npx", "pnpm", "yarn"].includes(path.basename(parsed.executable).toLowerCase())
+    const executable = this.platform === "win32" && ["npm", "pnpm", "yarn"].includes(path.basename(parsed.executable).toLowerCase())
       ? `${parsed.executable}.cmd` : parsed.executable;
     const child = this.spawn(executable, parsed.args, {
       cwd, env, shell: false, windowsHide: true,
@@ -345,7 +433,7 @@ class PortManager {
     });
     child.once("exit", (code, signal) => {
       record.status = record.status === "stopping" ? "stopped" : "exited";
-      record.exitCode = code; record.signal = signal || ""; record.stoppedAt = Date.now();
+      record.exitCode = code; record.signal = signal || ""; record.stoppedAt = Date.now(); if (child) child._agentForgeExitedAt = Date.now();
       if (record.stopTimer) clearTimeout(record.stopTimer);
       this.audit("dev-server-exit", { port, message: `${record.name} exit ${code == null ? signal : code}` });
       this.onEvent({ type: "ports-status", id });
@@ -359,6 +447,14 @@ class PortManager {
     // a watcher then died). Always signal the group/tree; gating on
     // exitCode/killed orphaned those grandchildren (2026-12-17).
     if (!child || !child.pid) return;
+    // PID-reuse grace (both platforms): exited parents are tree-killed
+    // only briefly after exit; a missing exitedAt starts the window
+    // at first observation instead of orphaning grandchildren.
+    const exited = (child.exitCode !== null && child.exitCode !== undefined) || child.signalCode;
+    if (exited) {
+      if (!child._agentForgeExitedAt) child._agentForgeExitedAt = Date.now();
+      if (Date.now() - child._agentForgeExitedAt > 5000) return;
+    }
     try {
       if (this.platform === "win32" && child.pid) {
         const killer = this.spawn("taskkill.exe", ["/PID", String(child.pid), "/T", ...(force ? ["/F"] : [])], { shell: false, windowsHide: true, stdio: "ignore" });
@@ -415,11 +511,17 @@ class PortManager {
       const poll = setInterval(() => {
         if (record.child.exitCode !== null || record.child.signalCode) finish();
       }, 50);
-      poll.unref?.();
       record.child.once("exit", finish);
     });
-    record.status = "stopped"; record.stoppedAt = Date.now();
-    this.audit(`${record.kind}-stop`, { port: record.port, message: `${record.name}: ${reason}` });
+    // Parent exit must not cancel escalation: grandchildren that
+    // ignored SIGTERM may still hold the group. Force-kill it shortly
+    // after, whether or not the exit event was what settled us.
+    setTimeout(() => this.killChildTree(record.child, true), 300);
+    const stillAlive = record.child.exitCode === null && !record.child.signalCode &&
+      (() => { try { process.kill(record.child.pid, 0); return true; }
+        catch (error) { return Boolean(error && error.code === "EPERM"); } })();
+    record.status = stillAlive ? "stop-timeout" : "stopped"; record.stoppedAt = Date.now();
+    this.audit(`${record.kind}-stop`, { port: record.port, message: `${record.name}: ${reason}${stillAlive ? " (still alive after deadline; forced tree kill sent)" : ""}` });
     return this.publicServer(record);
   }
   async stopDevServer(id) {
@@ -482,10 +584,28 @@ class PortManager {
       record.tokenHash = hashSecret(token);
     }
     const server = scope === "localhost"
-      ? net.createServer((socket) => this.handleTcpForward(record, socket))
-      : http.createServer((request, response) => this.handleHttpGateway(record, request, response));
+      ? net.createServer((socket) => {
+          try { this.handleTcpForward(record, socket); }
+          catch { socket.destroy(); }
+        })
+      : http.createServer((request, response) => {
+          // No gateway exception may escape into the main process.
+          try { this.handleHttpGateway(record, request, response); }
+          catch {
+            try {
+              if (!response.headersSent) response.writeHead(400, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+              response.end("Bad request.");
+            } catch { response.destroy(); }
+          }
+        });
     record.server = server;
     server.maxConnections = 100;
+    if (scope !== "localhost") {
+      server.headersTimeout = 10000;
+      server.requestTimeout = 120000;
+      server.keepAliveTimeout = 5000;
+      server.on("clientError", (_error, socket) => { try { socket.destroy(); } catch { /* Gone. */ } });
+    }
     server.on("connection", (socket) => {
       record.sockets.add(socket); this.sockets.add(socket);
       socket.once("close", () => { record.sockets.delete(socket); this.sockets.delete(socket); });
@@ -537,7 +657,7 @@ class PortManager {
     const bearer = String(request.headers.authorization || "").replace(/^Bearer\s+/i, "");
     const headerToken = String(request.headers["x-agentforge-token"] || "");
     const cookie = String(request.headers.cookie || "").match(/(?:^|;\s*)agentforge_gateway=([^;]+)/)?.[1] || "";
-    const provided = bearer || headerToken || queryToken || decodeURIComponent(cookie);
+    const provided = bearer || headerToken || queryToken || safeDecodeURIComponent(cookie);
     if (!safeTokenEqual(provided, record.tokenHash)) {
       const limited = this.rateLimited(record, ip, true);
       this.audit("gateway-auth", { scope: record.scope, port: record.listenPort, targetPort: record.targetPort, decision: limited ? "rate-limited" : "denied", message: "Invalid or missing token" });
@@ -558,21 +678,57 @@ class PortManager {
     }
     const headers = { ...request.headers };
     delete headers.authorization; delete headers["x-agentforge-token"]; delete headers.cookie;
+    // Hop-by-hop headers must not be forwarded verbatim.
+    for (const name of ["connection", "keep-alive", "proxy-authenticate",
+      "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"]) {
+      delete headers[name];
+    }
     headers.host = `127.0.0.1:${record.targetPort}`;
     headers["x-forwarded-for"] = ip;
     headers["x-forwarded-proto"] = "http";
+    const declaredLength = Number(request.headers["content-length"]);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_GATEWAY_REQUEST_BYTES) {
+      response.writeHead(413, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+      response.end("Request body too large."); request.destroy(); return;
+    }
     const upstream = http.request({
       host: "127.0.0.1", port: record.targetPort, method: request.method,
       path: `${url.pathname}${url.search}`, headers, timeout: 30000
     }, (upstreamResponse) => {
-      response.writeHead(upstreamResponse.statusCode || 502, upstreamResponse.headers);
+      const responseHeaders = { ...upstreamResponse.headers };
+      for (const name of ["connection", "keep-alive", "transfer-encoding", "upgrade"]) {
+        delete responseHeaders[name];
+      }
+      response.writeHead(upstreamResponse.statusCode || 502, responseHeaders);
+      let responseBytes = 0;
+      upstreamResponse.on("data", (chunk) => {
+        responseBytes += chunk.length;
+        if (responseBytes > MAX_GATEWAY_RESPONSE_BYTES) {
+          upstreamResponse.destroy(); response.destroy();
+        }
+      });
+      upstreamResponse.once("error", () => response.destroy());
       upstreamResponse.pipe(response);
     });
     upstream.once("timeout", () => upstream.destroy(new Error("Upstream timed out")));
     upstream.once("error", () => {
       if (!response.headersSent) response.writeHead(502, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-      response.end("Local service unavailable.");
+      if (!response.writableEnded) response.end("Local service unavailable.");
     });
+    // Bounded request body: count while streaming, abort past the cap
+    // instead of proxying an unbounded upload to the local service.
+    let requestBytes = 0;
+    request.on("data", (chunk) => {
+      requestBytes += chunk.length;
+      if (requestBytes > MAX_GATEWAY_REQUEST_BYTES) {
+        upstream.destroy();
+        if (!response.headersSent) response.writeHead(413, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+        if (!response.writableEnded) response.end("Request body too large.");
+        request.destroy();
+      }
+    });
+    request.once("error", () => upstream.destroy());
+    response.once("close", () => upstream.destroy());
     request.pipe(upstream);
   }
   async startSshTunnel(options = {}) {
@@ -586,24 +742,47 @@ class PortManager {
     if (!/^[A-Za-z0-9.-]+$/.test(host) || host.startsWith("-")) throw new Error("SSH host is invalid.");
     if (user && !/^[A-Za-z0-9._-]+$/.test(user)) throw new Error("SSH user is invalid.");
     if (!expires || expires > 480) throw new Error("SSH tunnel expiry must be 1–480 minutes.");
+    // Host-key verification is strict by default: an unknown host
+    // fails instead of silently trusting whatever answered first
+    // (TOFU MITM). Trust-on-first-use is available only as an
+    // explicit opt-in that is spelled out in the native dialog.
+    const acceptNewHostKey = options.acceptNewHostKey === true;
     const args = [
       "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
       "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
-      "-o", "StrictHostKeyChecking=accept-new",
+      "-o", `StrictHostKeyChecking=${acceptNewHostKey ? "accept-new" : "yes"}`,
+      "-o", "UpdateHostKeys=no",
+      "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
       "-R", `127.0.0.1:${remotePort}:127.0.0.1:${targetPort}`
     ];
+    let identity = "";
     if (options.identityFile) {
-      const identity = path.resolve(cleanText(options.identityFile, 1000));
-      if (!this.fs.existsSync(identity)) throw new Error("SSH identity file does not exist.");
-      args.push("-i", identity);
+      identity = path.resolve(cleanText(options.identityFile, 1000));
+      if (hasWindowsAlias(identity)) throw new Error("SSH identity file uses a blocked path form.");
+      let realIdentity;
+      try { realIdentity = this.fs.realpathSync(identity); }
+      catch { throw new Error("SSH identity file does not exist."); }
+      if (!this.fs.statSync(realIdentity).isFile()) throw new Error("SSH identity file does not exist.");
+      const home = os.homedir();
+      if (home && !isInsideRoot(realIdentity, home)) {
+        throw new Error("SSH identity file must be inside your home folder.");
+      }
+      identity = realIdentity;
+      args.push("-i", identity, "-o", "IdentitiesOnly=yes");
     }
     args.push(user ? `${user}@${host}` : host);
     await this.requireNativeApproval("start-ssh-tunnel", {
       scope: "ssh", port: remotePort, targetPort,
-      reason: "Start this SSH tunnel with a remote localhost-only bind.",
-      args: { host, user, remotePort, targetPort, expiresMinutes: expires, identityFile: options.identityFile ? "[selected]" : "" }
+      reason: acceptNewHostKey
+        ? "Start this SSH tunnel and TRUST this host key on first use (accept-new). Only approve if you verified the host fingerprint out of band; a network attacker could otherwise impersonate the host."
+        : "Start this SSH tunnel with a remote localhost-only bind. The host key must already be in your known_hosts (strict checking).",
+      args: { host, user, remotePort, targetPort, expiresMinutes: expires, acceptNewHostKey, identityFile: identity || "" }
     });
-    const child = this.spawn("ssh", args, { shell: false, windowsHide: true, detached: this.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const child = this.spawn("ssh", args, {
+      shell: false, windowsHide: true, detached: this.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: cleanEnv(process.env, { allow: ["SSH_AUTH_SOCK"] })
+    });
     const record = {
       id: crypto.randomUUID(), kind: "ssh-tunnel", scope: "ssh", targetPort,
       listenHost: "127.0.0.1", listenPort: 0, remoteHost: host, remotePort,
@@ -627,6 +806,15 @@ class PortManager {
   async stopForward(id, reason = "revoked") {
     const record = this.forwards.get(String(id || ""));
     if (!record) throw new Error("Forward or tunnel not found.");
+    if (record.stopForwardPromise) return record.stopForwardPromise;
+    const promise = this.stopForwardOnce(record, reason);
+    record.stopForwardPromise = promise;
+    promise.catch(() => {}).finally(() => {
+      if (record.stopForwardPromise === promise) record.stopForwardPromise = null;
+    });
+    return promise;
+  }
+  async stopForwardOnce(record, reason = "revoked") {
     record.status = "stopping";
     if (record.expiryTimer) clearTimeout(record.expiryTimer);
     if (record.child) await this.stopRecord(record, reason);
@@ -672,13 +860,23 @@ class PortManager {
     let hardTimer = null;
     await Promise.race([
       stopping,
-      new Promise((resolve) => { hardTimer = setTimeout(() => { settled = false; resolve(); }, 6000); })
+      new Promise((resolve) => { hardTimer = setTimeout(() => { settled = false; resolve(); }, this.killSwitchTimeoutMs); })
     ]);
     clearTimeout(hardTimer);
     if (!settled) {
       for (const record of [...this.servers.values(), ...this.forwards.values()]) {
         if (record.child) this.killChildTree(record.child, true);
         if (record.expiryTimer) clearTimeout(record.expiryTimer);
+        // The hard path must close listening servers too: clearing
+        // the registries alone left the authenticated gateway
+        // accepting connections on 0.0.0.0 with nobody managing it.
+        if (record.server) {
+          for (const socket of [...(record.sockets || [])]) socket.destroy();
+          try { record.server.close(); } catch { /* Already closed. */ }
+          if (typeof record.server.closeAllConnections === "function") {
+            try { record.server.closeAllConnections(); } catch { /* Gone. */ }
+          }
+        }
         record.status = "stopped"; record.stoppedAt = Date.now();
       }
       this.servers.clear(); this.forwards.clear();
@@ -692,5 +890,6 @@ class PortManager {
 
 module.exports = {
   PortManager, parseSs, parseNetstat, parseLsof, parseWindowsJson,
-  parseCommand, validPort, isLoopbackHost, exposureFor, redactLog
+  parseCommand, validPort, isLoopbackHost, exposureFor, redactLog,
+  safeDecodeURIComponent, MAX_GATEWAY_REQUEST_BYTES, MAX_GATEWAY_RESPONSE_BYTES
 };
