@@ -9,6 +9,7 @@
   const Core = window.AgentForgeCore;
   const STORAGE_KEY = "agentforge.v1";
   const DRAFT_KEY = "agentforge.draft.v1";
+  const SAVED_AT_KEY = "agentforge.v1.savedAt";
   const VIEWS = [
     ["chat", "Chat", "Work with your agents", "✦"],
     ["companion", "Companion", "Desktop control and phone pairing", "◉"],
@@ -171,7 +172,9 @@
       if (Array.isArray(parsed.schedules) && parsed.schedules.length > Core.LIMITS.schedules) {
         truncatedScheduleCount = parsed.schedules.length - Core.LIMITS.schedules;
       }
-      return Core.normalizeState(parsed);
+      const loaded = Core.normalizeState(parsed);
+      Core.recoverInterruptedMessages(loaded);
+      return loaded;
     } catch {
       if (raw) {
         /* Quarantine with read-back verification and shrinking retries:
@@ -271,6 +274,74 @@
     }
     save(true);
   }
+
+  /* 1.2.10 no-loss persistence: every successful localStorage write is
+     mirrored to IndexedDB (separate, larger quota). If localStorage is
+     cleared, corrupted, or older than the mirror, boot merges the
+     mirror back in instead of starting empty. Writes are queued
+     latest-only so streaming checkpoints cannot pile up. */
+  let mirrorDbPromise = null;
+  let mirrorQueue = Promise.resolve();
+  let mirrorPending = null;
+  function mirrorDb() {
+    if (!mirrorDbPromise) {
+      mirrorDbPromise = new Promise((resolve, reject) => {
+        if (!("indexedDB" in window)) { reject(new Error("IndexedDB unavailable.")); return; }
+        const request = indexedDB.open("agentforge-state", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("kv");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error("IndexedDB unavailable."));
+      }).catch((error) => { mirrorDbPromise = null; throw error; });
+    }
+    return mirrorDbPromise;
+  }
+  async function mirrorStore(mode, action) {
+    const db = await mirrorDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("kv", mode);
+      const request = action(tx.objectStore("kv"));
+      tx.oncomplete = () => resolve(request && request.result);
+      tx.onerror = () => reject(tx.error || new Error("Mirror storage failed."));
+      tx.onabort = () => reject(tx.error || new Error("Mirror storage aborted."));
+    });
+  }
+  function queueMirror(json) {
+    mirrorPending = { savedAt: Date.now(), json };
+    mirrorQueue = mirrorQueue.then(async () => {
+      const pending = mirrorPending;
+      if (!pending) return;
+      mirrorPending = null;
+      try { await mirrorStore("readwrite", (store) => store.put(pending, "workspace")); }
+      catch { /* Mirror is a safety net; localStorage already saved. */ }
+    });
+  }
+  async function recoverFromMirror() {
+    try {
+      const record = await mirrorStore("readonly", (store) => store.get("workspace"));
+      if (!record || typeof record.json !== "string") { save(true); return; }
+      const localStamp = Number(localStorage.getItem(SAVED_AT_KEY) || 0);
+      const localRaw = localStorage.getItem(STORAGE_KEY);
+      if (localRaw && record.savedAt <= localStamp + 1000) return;
+      const mirrorState = Core.normalizeState(JSON.parse(record.json));
+      Core.recoverInterruptedMessages(mirrorState);
+      const before = state.conversations.length + state.memories.length;
+      state = Core.normalizeState(Core.mergeWorkspaceStates(state, mirrorState));
+      const after = state.conversations.length + state.memories.length;
+      save(true);
+      render();
+      if (after > before || !localRaw) {
+        toast("Recovered chats and memory from the local backup copy. Nothing was lost.", "success");
+      }
+    } catch { /* No mirror yet or IndexedDB unavailable: local copy stands. */ }
+  }
+  function recordTombstone(kind, id) {
+    if (!state.tombstones) state.tombstones = { conversations: [], memories: [] };
+    const list = state.tombstones[kind] || (state.tombstones[kind] = []);
+    const existing = list.find((item) => item.id === id);
+    if (existing) existing.at = Date.now();
+    else list.unshift({ id, at: Date.now() });
+    state.tombstones[kind] = list.slice(0, 1000);
+  }
   /* Quota handling: a failed write must never be silent data loss.
      save(true) returns true (persisted), "trimmed" (persisted after
      removing expendable bulk, surfaced by toast), or false (NOT
@@ -325,7 +396,11 @@
           ? { ...asset, url: "", stored: true } : asset)
       } : state;
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
+        const json = JSON.stringify(serializable);
+        localStorage.setItem(STORAGE_KEY, json);
+        if (localStorage.getItem(STORAGE_KEY) !== json) throw new Error("Read-back mismatch.");
+        try { localStorage.setItem(SAVED_AT_KEY, String(Date.now())); } catch { /* stamp is advisory */ }
+        queueMirror(json);
         return true;
       } catch {
         /* Try progressively trimmed copies first; only mutate live
@@ -335,7 +410,11 @@
           try {
             const copy = JSON.parse(JSON.stringify(serializable));
             const counts = applyStorageTrim(copy, stage);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(copy));
+            const trimmedJson = JSON.stringify(copy);
+            localStorage.setItem(STORAGE_KEY, trimmedJson);
+            if (localStorage.getItem(STORAGE_KEY) !== trimmedJson) throw new Error("Read-back mismatch.");
+            try { localStorage.setItem(SAVED_AT_KEY, String(Date.now())); } catch { /* stamp is advisory */ }
+            queueMirror(trimmedJson);
             applyStorageTrim(state, stage);
             const parts = [];
             if (counts.previews) parts.push(`${counts.previews} attachment preview(s) removed (text kept)`);
@@ -401,6 +480,31 @@
     node.value = value; node.placeholder = placeholder;
     return node;
   }
+  /* Composer auto-grow: the message box expands line by line so the
+     whole draft stays visible (like the reference screenshot), up to
+     the CSS max-height cap; past the cap it scrolls internally. */
+  let activeComposerBox = null;
+  let composerResizeBound = false;
+  function fitComposerTextarea(box) {
+    if (!box || !box.isConnected) return;
+    activeComposerBox = box;
+    if (!composerResizeBound) {
+      composerResizeBound = true;
+      const refit = () => requestAnimationFrame(() => fitComposerTextarea(activeComposerBox));
+      window.addEventListener("resize", refit);
+      if (window.visualViewport) window.visualViewport.addEventListener("resize", refit);
+    }
+    const style = getComputedStyle(box);
+    const cap = parseFloat(style.maxHeight) || 240;
+    const min = parseFloat(style.minHeight) || 0;
+    const borders = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+    box.style.height = "auto";
+    const needed = box.scrollHeight + borders;
+    box.style.height = `${Math.max(min, Math.min(needed, cap))}px`;
+    const capped = needed > cap + 1;
+    box.style.overflowY = capped ? "auto" : "hidden";
+    box.classList.toggle("composer-textarea-capped", capped);
+  }
   function select(options, value) {
     const node = el("select");
     for (const [optionValue, label] of options) {
@@ -463,6 +567,7 @@
   function deleteConversationById(conversation) {
     confirmAction("Delete conversation", `Delete “${conversation.title || "Untitled chat"}” permanently?`, "Delete", () => {
       state.conversations = state.conversations.filter((c) => c.id !== conversation.id);
+      recordTombstone("conversations", conversation.id);
       if (state.settings.activeConversationId === conversation.id) state.settings.activeConversationId = "";
       sidebarSignature = ""; save(true); render(); toast("Conversation deleted.", "success");
     });
@@ -2088,8 +2193,9 @@
       case "save_memory": {
         const value = Core.str(args.text, 20000).trim();
         if (!value) throw new Error("Memory text is empty.");
+        if (state.memories.some((m) => Core.memoryKey(m.text) === Core.memoryKey(value))) return "Already in memory.";
         if (state.memories.length >= Core.LIMITS.memories) throw new Error("Memory limit reached.");
-        state.memories.unshift({ id: Core.id("memory"), text: value, tags: ["agent"], pinned: false, createdAt: Date.now() });
+        state.memories.unshift({ id: Core.id("memory"), text: value, tags: ["agent"], pinned: false, createdAt: Date.now(), updatedAt: Date.now() });
         save(true);
         return "Saved to memory.";
       }
@@ -2460,7 +2566,7 @@
     }
   }
   async function runProvider(agent, conversation, prompt, signal, onStatus, options = {}) {
-    const rows = conversation.messages.slice(-30);
+    const rows = conversation.messages.filter((m) => m.status !== "streaming").slice(-30);
     return runProviderMessages(agent, rows.map((m, index) => ({
       role: m.role === "tool" ? "assistant" : m.role, content: m.content,
       attachments: (m.attachments || []).map((attachment) => index < rows.length - 6 ? { ...attachment, previewDataUrl: "" } : attachment)
@@ -3333,6 +3439,7 @@
       const visibleMessages = conversation.messages.slice(-200);
       const messageOffset = conversation.messages.length - visibleMessages.length;
       visibleMessages.forEach((message, visibleIndex) => {
+        if (message.status === "streaming") return; /* live partial bubble shows it; checkpoint is for crash safety */
         const messageIndex = messageOffset + visibleIndex;
         const node = el("article", `message ${message.role === "user" ? "user" : "assistant"}${message.compaction ? " compaction-marker" : ""}${message.childReport ? " child-report" : ""}`);
         if (!seenMessageIds.has(message.id)) { seenMessageIds.add(message.id); node.classList.add("message-enter"); }
@@ -3351,11 +3458,17 @@
           summary.append(el("span", "collapsible-title",
               `Context compaction${count ? ` · ${count} summarised` : ""}`),
             el("span", "collapsible-hint", "Show summary"));
-          details.append(summary, el("div", "collapsible-body", message.content));
+          const compactionBody = el("div", "collapsible-body", message.content);
+          compactionBody.dir = "auto";
+          details.append(summary, compactionBody);
           node.append(details);
         } else {
+          /* dir=auto: Arabic/Persian/Hebrew messages align right with
+             correct punctuation; English stays left. Meta/actions stay LTR. */
+          const messageBody = el("div", "message-body", message.content);
+          messageBody.dir = "auto";
           node.append(el("span", "meta", message.childReport ? "Child agent report" : message.role === "user" ? "You" : agent.name),
-            document.createTextNode(message.content));
+            messageBody);
         }
         if (message.attachments && message.attachments.length) {
           const tray = el("div", "attachment-tray message-attachments");
@@ -3395,9 +3508,11 @@
       thinkingSummary.append(orb, el("span", "collapsible-title", "Thinking"),
         el("span", "collapsible-hint", "Show"));
       const tail = el("div", "thinking-tail", activeRun.reasoningTail || "");
+      tail.dir = "auto";
       tail.dataset.thinkingTail = "true";
       thinking.append(thinkingSummary, tail);
       const partial = el("div", "partial-response", activeRun.partial || "");
+      partial.dir = "auto";
       partial.dataset.runPartial = "true";
       typing.append(indicator, thinking, partial);
       messages.append(typing);
@@ -3409,7 +3524,10 @@
     composer.setAttribute("aria-label", "Message composer");
     const draft = (() => { try { return localStorage.getItem(DRAFT_KEY) || ""; } catch { return ""; } })();
     const promptBox = textarea(draft, "Message your agent…");
+    promptBox.dir = "auto"; /* Arabic/Persian typing flips to RTL automatically */
+    promptBox.rows = 1;
     promptBox.setAttribute("aria-label", "Message");
+    promptBox.addEventListener("input", () => fitComposerTextarea(promptBox));
     composer.append(promptBox);
     const slashHints = el("div", "slash-hints");
     slashHints.setAttribute("aria-label", "Slash commands from your prompt library");
@@ -3556,7 +3674,7 @@
       contextFill.setAttribute("aria-valuetext", `Context ${rounded}% filled, ${fill.used.toLocaleString()} of ${fill.limit.toLocaleString()} estimated tokens`);
       contextFill.title = `Context ${rounded}% filled · ${fill.used.toLocaleString()} / ${fill.limit.toLocaleString()} estimated input tokens · effective budget ${fill.effectiveBudget.toLocaleString()} (output reserve ${fill.outputReserve.toLocaleString()}, tool reserve ${fill.toolReserve.toLocaleString()}, safety ${fill.safetyReserve.toLocaleString()})${decision && decision.needed ? " · will auto-compact before the next send" : fill.autoCompact ? " · above the auto-compact threshold, but projected saving is too small, so it will not auto-compact yet" : ` · auto-compacts at ${fill.autoThresholdTokens.toLocaleString()} tokens (${fill.thresholdPercent}% of effective budget)`} · compacts to about ${fill.targetTokens.toLocaleString()} (${fill.targetPercent}%)`;
       contextFillBar.style.transform = `scaleX(${Math.min(1, fill.percentCapped / 100)})`;
-      contextFillText.textContent = `Context ${rounded}%`;
+      contextFillText.textContent = window.matchMedia("(max-width: 560px)").matches ? `${rounded}%` : `Context ${rounded}%`;
     };
     promptBox.addEventListener("input", updateContextFill);
     updateContextFill();
@@ -3567,7 +3685,7 @@
     panel.append(composer);
     layout.append(side, panel, chatSidePanel(conversation, agent, provider));
     main.append(layout);
-    requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight; });
+    requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight; fitComposerTextarea(promptBox); });
   }
   function renameConversation(conversation) {
     const content = el("div");
@@ -3616,6 +3734,7 @@
     conversation.messages = conversation.messages.slice(-Core.LIMITS.messagesPerConversation);
     conversation.updatedAt = Date.now();
     promptBox.value = "";
+    fitComposerTextarea(promptBox);
     clearTimeout(draftTimer);
     try { localStorage.removeItem(DRAFT_KEY); } catch { /* Ignore unavailable storage. */ }
     if (save(true) === false) {
@@ -3631,6 +3750,12 @@
     }
     const controller = new AbortController();
     const epoch = workspaceEpoch;
+    /* Crash safety: the reply is checkpointed into the conversation
+       (status "streaming", hidden in render) and saved as it grows, so
+       closing or crashing mid-reply keeps the partial answer. */
+    const checkpoint = { id: Core.id("message"), role: "assistant", content: "", createdAt: Date.now(), status: "streaming" };
+    if (!conversation.disposable) conversation.messages.push(checkpoint);
+    let lastCheckpointAt = 0;
     let streamFrame = 0;
     activeRun = { controller, status: "Working…", kind: "chat", partial: "" };
     render();
@@ -3656,6 +3781,12 @@
             }
           }
           if (activeRun) activeRun.partial = partial;
+          if (!conversation.disposable && partial && Date.now() - lastCheckpointAt > 2500) {
+            lastCheckpointAt = Date.now();
+            checkpoint.content = partial;
+            conversation.updatedAt = Date.now();
+            save();
+          }
           if (streamFrame) return;
           streamFrame = requestAnimationFrame(() => {
             streamFrame = 0;
@@ -3701,7 +3832,9 @@
       }
       if (epoch !== workspaceEpoch) return;
       const footer = toolEvents.length ? `\n\nTools: ${toolEvents.join(", ")}.` : "";
-      conversation.messages.push({ id: Core.id("message"), role: "assistant", content: reply + footer, createdAt: Date.now(), status: "complete" });
+      checkpoint.content = reply + footer;
+      checkpoint.status = "complete";
+      if (conversation.disposable) conversation.messages.push(checkpoint);
       if (compactionGate && typeof compactionGate.resetOverflow === "function") coreTry(() => compactionGate.resetOverflow());
       state.usage.requests++;
       state.usage.estimatedTokens += Core.estimateTokens(prompt + reply);
@@ -3713,10 +3846,9 @@
       const kept = partial.trim()
         ? `${partial.trim()}\n\n[${cancelled ? "Cancelled" : "Interrupted"} — partial response kept.]`
         : cancelled ? "Request cancelled." : `Request failed: ${error.message || "Unknown error."}`;
-      conversation.messages.push({
-        id: Core.id("message"), role: "assistant", content: kept,
-        createdAt: Date.now(), status: cancelled ? "cancelled" : "error"
-      });
+      checkpoint.content = kept;
+      checkpoint.status = cancelled ? "cancelled" : "error";
+      if (conversation.disposable) conversation.messages.push(checkpoint);
       logActivity(cancelled ? "cancel" : "error", cancelled ? "Chat request cancelled." : `Chat request failed: ${error.message}`);
       toast(cancelled ? "Request cancelled. Partial response kept." : error.message, cancelled ? "info" : "error");
     } finally {
@@ -3741,7 +3873,7 @@
   }
   function companionSnapshot() {
     return {
-      desktopName: state.companion.desktopName, version: "1.2.7",
+      desktopName: state.companion.desktopName, version: "1.2.16",
       agents: state.agents.map((agent) => ({ id: agent.id, name: agent.name, role: agent.role })),
       tasks: state.tasks.slice(0, 100).map((task) => ({ id: task.id, title: task.title, status: task.status || "open" })),
       approvals: (getCompanionApprovals() ? getCompanionApprovals().list() : [])
@@ -4180,7 +4312,7 @@
         button(memory.pinned ? "Unpin" : "Pin", "secondary-button compact", () => { memory.pinned = !memory.pinned; save(true); render(); }),
         button("Edit", "secondary-button compact", () => editMemory(memory)),
         button("Delete", "danger-button compact", () => confirmAction("Delete memory", "Delete this memory permanently?", "Delete", () => {
-          state.memories = state.memories.filter((item) => item.id !== memory.id); save(true); render(); toast("Memory deleted.", "success");
+          state.memories = state.memories.filter((item) => item.id !== memory.id); recordTombstone("memories", memory.id); save(true); render(); toast("Memory deleted.", "success");
         }))
       );
       card.append(pills, actions);
@@ -4205,6 +4337,10 @@
         tags: tags.value.split(",").map((tag) => tag.trim().slice(0, 60)).filter(Boolean).slice(0, 20),
         pinned: pinned.box.checked, createdAt: existing ? existing.createdAt : Date.now()
       };
+      value.updatedAt = Date.now();
+      if (!existing && state.memories.some((m) => Core.memoryKey(m.text) === Core.memoryKey(value.text))) {
+        closeModal(true); toast("That memory is already saved.", "info"); return;
+      }
       if (existing) Object.assign(existing, value); else state.memories.unshift(value);
       save(true); closeModal(true); render(); toast("Memory saved.", "success");
     }));
@@ -7732,6 +7868,18 @@
       }
     });
     window.addEventListener("beforeunload", () => save(true));
+    /* Another tab/window saved: union-merge its chats and memory into
+       this copy instead of letting the next save here clobber them. */
+    window.addEventListener("storage", (event) => {
+      if (event.key !== STORAGE_KEY || !event.newValue) return;
+      try {
+        const remote = Core.normalizeState(JSON.parse(event.newValue));
+        const before = JSON.stringify([state.conversations, state.memories, state.tombstones]);
+        state = Core.normalizeState(Core.mergeWorkspaceStates(state, remote));
+        const after = JSON.stringify([state.conversations, state.memories, state.tombstones]);
+        if (before !== after) { save(true); render(); }
+      } catch { /* Ignore unreadable cross-tab payloads. */ }
+    });
     window.matchMedia("(max-width: 900px)").addEventListener("change", syncDrawerAccessibility);
   window.addEventListener("offline", () => toast("You are offline. Local work remains available; provider and MCP calls will reconnect when the network returns.", "error"));
   window.addEventListener("online", () => toast("Back online. Provider and MCP connections can reconnect.", "success"));
@@ -7773,6 +7921,10 @@
     syncDrawerAccessibility();
     render("forward");
     hydrateMedia();
+    recoverFromMirror();
+    if (navigator.storage && navigator.storage.persist) {
+      navigator.storage.persist().catch(() => {});
+    }
     if (corruptStateQuarantineFailed) {
       toast("Stored workspace data was unreadable AND the quarantined copy could not be saved (storage full). A clean workspace was started; the unreadable original may be overwritten. Free browser storage and export a backup now.", "error");
     } else if (corruptStateQuarantined) {

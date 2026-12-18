@@ -10,6 +10,7 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
+const APP_VERSION = (() => { try { return String(require("./package.json").version || "0.0.0"); } catch { return "0.0.0"; } })();
 
 let mainWindow = null;
 let allowClose = false; // set only after the user chooses Exit (Back law)
@@ -141,7 +142,7 @@ function windowSizeForWorkArea(workArea) {
 const bridge = {
   server: null, host: "127.0.0.1", port: 47831, pairing: null,
   requests: new Map(), tokens: new Map(), attempts: new Map(),
-  snapshot: { desktopName: "AgentForge Desktop", version: "1.2.7", agents: [], tasks: [], approvals: [], updatedAt: 0 },
+  snapshot: { desktopName: "AgentForge Desktop", version: APP_VERSION, agents: [], tasks: [], approvals: [], updatedAt: 0 },
   taskQueue: [], approvalDecisions: [], fileQueue: []
 };
 // Bounded queues (N4): a paired/compromised phone must not grow desktop
@@ -336,7 +337,10 @@ async function handleBridgeRequest(request, response) {
       // a second (replayed or flipped) decision is refused. When the
       // desktop has published pending approvals, unknown ids 404.
       const known = Array.isArray(bridge.snapshot.approvals) ? bridge.snapshot.approvals : [];
-      if (known.length && !known.some((item) => item && String(item.id) === approvalId)) {
+      // Fail-closed even when no approvals are published: an empty
+      // snapshot means nothing is pending, not "accept any id"
+      // (a phone could otherwise pre-decide a future approval).
+      if (!known.some((item) => item && String(item.id) === approvalId)) {
         sendJson(request, response, 404, { error: "Approval not found or already decided." }); return;
       }
       if (bridge.approvalDecisions.some((item) => item.id === approvalId)) {
@@ -346,10 +350,12 @@ async function handleBridgeRequest(request, response) {
         id: approvalId, approved: body.approved === true, source: auth.deviceName,
         createdAt: Date.now(), nonce: crypto.randomUUID()
       };
-      bridge.approvalDecisions.push(decision);
-      if (bridge.approvalDecisions.length > BRIDGE_QUEUE_CAPS.approvalDecisions) {
-        bridge.approvalDecisions.splice(0, bridge.approvalDecisions.length - BRIDGE_QUEUE_CAPS.approvalDecisions);
+      if (bridge.approvalDecisions.length >= BRIDGE_QUEUE_CAPS.approvalDecisions) {
+        // Never evict decided ids to make room: eviction would let
+        // an old approval id be decided (replayed/flipped) again.
+        sendJson(request, response, 429, { error: "Approval decision log is full." }); return;
       }
+      bridge.approvalDecisions.push(decision);
       bridgeEvent("companion-approval", decision);
       sendJson(request, response, 202, { id: decision.id, status: decision.approved ? "approved" : "declined" });
       return;
@@ -463,7 +469,7 @@ function updateBridgeSnapshot(snapshot) {
   if (snapshot && typeof snapshot === "object") {
     bridge.snapshot = {
       desktopName: String(snapshot.desktopName || "AgentForge Desktop").slice(0, 80),
-      version: String(snapshot.version || "1.2.7").slice(0, 40),
+      version: String(snapshot.version || APP_VERSION).slice(0, 40),
       agents: Array.isArray(snapshot.agents) ? snapshot.agents.slice(0, 100) : [],
       tasks: Array.isArray(snapshot.tasks) ? snapshot.tasks.slice(0, 100) : [],
       approvals: Array.isArray(snapshot.approvals) ? snapshot.approvals.slice(0, 100) : [],

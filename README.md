@@ -12,24 +12,24 @@ It combines specialist agents, persistent memory, a local knowledge base, tasks,
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.2.15 (2026-12-18)
+**Current version:** 1.2.16 (2026-12-18)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.15`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.16`)
 
 AgentForge is a native downloadable app by A.R.J. Windows and Linux desktop is the primary full app; Android is the companion controller. There is no Web/PWA release.
 
 | Platform | Availability | Install |
 | --- | --- | --- |
-| Android | `AgentForge-1.2.15-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
-| Windows x64 | `AgentForge-1.2.15-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
-| Linux x64 | `AgentForge-1.2.15-linux-x86_64.AppImage`, `AgentForge-1.2.15-linux-amd64.deb`, and `AgentForge-1.2.15-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
+| Android | `AgentForge-1.2.16-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
+| Windows x64 | `AgentForge-1.2.16-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
+| Linux x64 | `AgentForge-1.2.16-linux-x86_64.AppImage`, `AgentForge-1.2.16-linux-amd64.deb`, and `AgentForge-1.2.16-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
 - Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
 - No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
-- See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
+- See [CHANGELOG.md](CHANGELOG.md) for version history and update notes, and [docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md) for the test gate, checksum, and signing policy (Windows/Linux signing activates only when the owner supplies a real certificate/key; until then those builds are unsigned). Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
 ## Back button and exiting
@@ -66,14 +66,14 @@ Back inside AgentForge works immediately: it closes the open panel, sheet, or vi
 - Media job queue with progress, cancellation, retry, history, gallery, preview/playback, metadata, and download/export; generated media bytes are stored in IndexedDB so they cannot exhaust the local-storage workspace quota, and backups include the media
 - Import, export, backup, activity log, and usage estimates
 - Calm grouped navigation (**Work / Library / System** accordion): chats and folders stay in Work, every other item opens its own dedicated section; Back and Close controls, Escape handling, stacked dialogs that preserve underlying forms, and browser history navigation
-- Dark and light themes, a chat text box in glossy red (default), gray, black, or white with quick swatches and a Settings choice, storage-size reporting in Settings, and an in-app update prompt when a new PWA version is ready
+- Dark and light themes, a chat text box in glossy red (default), gray, black, or white with quick swatches and a Settings choice, storage-size reporting in Settings, and, when the shared interface is served over HTTPS or localhost, a service-worker update prompt before reloading
 - Unsaved-change confirmation only when information could be lost
 - Pro / Support page with a complete Free plan, planned Pro entitlements, license-key format/checksum validation with pending-verification state, and disabled sponsor/crypto placeholders (no checkout or wallet is configured or invented)
 - No external JavaScript dependencies or CDN assets
 
 ## Browser & computer control
 
-On Windows/Linux desktop, **Control** can enable a visible, revocable session for internal-browser actions (tabs, navigate, inspect, screenshot, click, type, key, scroll) and computer actions where OS APIs allow (screenshot, window titles, AgentForge focus, allowlisted app launch, mouse/keyboard, clipboard, and file actions inside user-configured folders). Control is off by default. Plan is read-only; Ask approves every action; Auto / Safe allows safe status and navigation-history actions; agent navigate/inspect always require approval; Full Access still asks for sensitive actions. Emergency stop is available in the app, in the always-on-top indicator, and with Ctrl+Alt+Shift+Escape. Actions are rate-limited and recorded in a redacted local audit log. Windows secure desktops/elevated windows and Linux Wayland restrictions can block OS input; web/phone builds cannot control the computer. See `docs/CONTROL.md`.
+On Windows/Linux desktop, **Control** can enable a visible, revocable session for internal-browser actions (tabs, navigate, inspect, screenshot, click, type, key, scroll) and computer actions where OS APIs allow (screenshot, window titles, AgentForge focus, allowlisted app launch, mouse/keyboard, clipboard, and file actions inside user-configured folders). Control is off by default. Plan is read-only; Ask approves every action; Auto / Safe allows safe status and navigation-history actions; agent navigate/inspect always require approval; Full Access still asks for sensitive actions. Emergency stop is available in the app, in the always-on-top indicator, and with Ctrl+Alt+Shift+Escape. Actions are rate-limited and recorded in a redacted local audit log. Windows secure desktops/elevated windows and Linux Wayland restrictions can block OS input; Android and browser contexts cannot control the computer. See `docs/CONTROL.md`.
 
 ## Secure side browser
 
@@ -81,13 +81,13 @@ Clicking an external web link or web app opens the **Browser panel** on the righ
 
 On Windows/Linux desktop, pages run in isolated Electron `WebContentsView` instances with a dedicated browser partition, no preload, no Node access, blocked downloads, and denied device permissions. Agent-requested navigation requires explicit approval and is recorded in a local audit list. Closing the panel destroys page views/iframes and clears timers; quitting destroys every browser view.
 
-On web/Android, the panel uses a sandboxed iframe. Some sites refuse embedding with frame protections; AgentForge reports that limit and offers **Open externally** instead of pretending the page loaded.
+In a browser context or on Android, the panel uses a sandboxed iframe. Some sites refuse embedding with frame protections; AgentForge reports that limit and offers **Open externally** instead of pretending the page loaded.
 
 ### Visual annotation for exact edits
 
 Choose **Annotate** in the Browser panel, or **Annotate** on an image attachment. Draw an **arrow**, **box**, **circle**, or **pen** stroke; place **numbered markers**; add **text notes**; then undo, redo, clear, export an annotated PNG, or **Attach to chat**. The agent receives the annotated image plus structured coordinates (normalized 0-1000 and image pixels), notes, page title/URL when available, viewport, and element label/selector context when supplied, so it can identify the exact edit location. Mouse, touch, and keyboard are supported.
 
-On Windows/Linux desktop, Annotate captures the isolated browser view. On web/Android, cross-origin pages cannot be captured safely from an iframe, so AgentForge asks for a screenshot/image instead of pretending to read the page. Screenshots can contain private information: nothing is sent until you attach and send the chat message. Page query strings/fragments and secret-like notes are redacted.
+On Windows/Linux desktop, Annotate captures the isolated browser view. In a browser context or on Android, cross-origin pages cannot be captured safely from an iframe, so AgentForge asks for a screenshot/image instead of pretending to read the page. Screenshots can contain private information: nothing is sent until you attach and send the chat message. Page query strings/fragments and secret-like notes are redacted.
 
 ## System Ports
 
@@ -95,7 +95,7 @@ On Windows/Linux desktop, open **System → Ports** to list listening TCP ports,
 
 You can start an allowlisted dev-server command in a chosen project folder after native main-process approval. `HOST` is forced to `127.0.0.1`, logs are bounded and redacted, and Stop terminates the process tree. Local forwarding binds to `127.0.0.1` by default.
 
-LAN/public exposure is never unauthenticated and raw TCP exposure is refused. It requires native main-process approval, a random token shown once, 1–60 minute expiry, per-client rate limits, audit, and revoke/stop. SSH tunnels require native main-process approval and expiry and bind the remote side to `127.0.0.1` only. The Ports kill switch and app quit stop every managed server, forward, tunnel, socket, and timer. Web/Android cannot list processes or control ports; they only open a manually entered localhost service. See `docs/PORTS.md`.
+LAN/public exposure is never unauthenticated and raw TCP exposure is refused. It requires native main-process approval, a random token shown once, 1–60 minute expiry, per-client rate limits, audit, and revoke/stop. SSH tunnels require native main-process approval and expiry and bind the remote side to `127.0.0.1` only. The Ports kill switch and app quit stop every managed server, forward, tunnel, socket, and timer. Browser contexts and Android cannot list processes or control ports; they only open a manually entered localhost service. See `docs/PORTS.md`.
 
 ## Code Studio
 
@@ -105,7 +105,7 @@ AI coding uses the configured provider with ranked context (active file, open ta
 
 Agents in chat can use clean-room coding tools on the active project (list/read/search files, static problem checks, exact-match edit, guarded write) after approval, and on Windows/Linux desktop can run one allowlisted test/build command with no shell, native approval, workspace-folder guard, timeout, and process-tree cleanup. Browser and Android never execute shell commands: paste test output into the fix loop or use an explicitly approved MCP tool. The composer message box grows with your draft so the full text stays visible (capped, then it scrolls internally) and shows a live pre-send token/budget estimate, global keyboard shortcuts are listed under `Ctrl/Cmd+?`, and the Companion view auto-refreshes while visible and paired with error backoff.
 
-Code Studio does not claim to be a full language-server IDE. It has no debugger, integrated terminal, semantic IntelliSense, private GitHub import, or Git push.
+Code Studio does not claim to be a full language-server IDE. It has no debugger, semantic IntelliSense, private GitHub import, Git push, or full interactive (PTY) terminal. The chat **Terminal** panel and the Code Studio command runner instead run one allowlisted test/build command at a time on Windows/Linux desktop, with no shell, native approval, and read-only git only. Multi-file editing, per-file diff review, checkpoints, and batch undo are implemented as described above.
 
 ## Create studio
 
@@ -131,9 +131,9 @@ Official GitHub: https://github.com/ARJ-CODEX
 
 ## Platforms
 
-### Web and PWA
+### Shared web interface (no public Web/PWA release)
 
-Serve the repository root with any static HTTPS server. The service worker precaches only the small app shell, enables offline use after the first successful load, and prompts before activating an update.
+No Web/PWA build is published as an official download; the official downloads are the native Android, Windows, and Linux builds above. Implemented in source, the shared interface includes a web app manifest and a service worker. If you serve the repository root yourself over HTTPS or localhost for development or self-hosting, the service worker precaches only the small app shell, enables offline use after the first successful load, and prompts before activating an update. That self-served copy is not an official AgentForge release.
 
 ### Android
 
@@ -218,4 +218,4 @@ Proprietary A.R.J License. All rights reserved. See `LICENSE`.
 
 A.R.J
 
-**Topics:** `ai-agent`, `mcp`, `coding-agent`, `prompt-library`, `local-ai`, `ollama`, `android`, `windows`, `pwa`, `productivity`
+**Topics:** `ai-agent`, `mcp`, `coding-agent`, `prompt-library`, `local-ai`, `ollama`, `android`, `windows`, `linux`, `productivity`

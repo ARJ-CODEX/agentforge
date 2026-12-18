@@ -1,12 +1,22 @@
 {
   "name": "agentforge-desktop",
-  "version": "1.2.15",
+  "version": "1.2.16",
   "private": true,
   "description": "AgentForge desktop shell by A.R.J for Windows and Linux.",
   "main": "main.js",
   "author": "A.R.J",
   "homepage": "https://github.com/ARJ-CODEX",
   "desktopName": "AgentForge",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win --x64",
+    "dist:linux": "electron-builder --linux --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
   "build": {
     "appId": "com.arj.agentforge",
     "productName": "AgentForge",
@@ -155,7 +165,13 @@
           ]
         }
       ],
-      "icon": "../icon-512.png"
+      "icon": "../icon-512.png",
+      "signAndEditExecutable": true,
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ]
+      }
     },
     "linux": {
       "target": [
@@ -181,6 +197,7 @@
       "icon": "../icon-512.png",
       "category": "Development",
       "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>"
-    }
+    },
+    "forceCodeSigning": false
   }
 }

@@ -27,7 +27,7 @@ const READ_ONLY = new Set(["status", "tabs", "inspect", "capabilities", "windows
 const AUTO_SAFE = new Set(["status", "tabs", "back", "forward", "reload", "stop", "scroll", "capabilities"]);
 const SENSITIVE = new Set(["navigate", "inspect", "screenshot", "click", "type", "key", "close_tab", "open_external", "launch_app", "mouse_move", "mouse_click", "mouse_scroll", "clipboard_read", "clipboard_write", "file_read", "file_write", "file_open", "focus_agentforge", "windows", "file_list"]);
 const SECRET_RE = /(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|\bpwd\s*[:=]|secret|private[_-]?key|authorization\s*:|cookie\s*:|bearer\s+[A-Za-z0-9._-]{8,}|basic\s+[A-Za-z0-9+/=]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:otp|one[- ]time code|verification code)\s*[:=]?\s*\d{4,8}\b|\b(?:\d[ -]?){13,19}\b)/i;
-const SECRET_PATH_RE = /(^|[\\/])(\.env(\..*)?|\.ssh|\.aws|\.gnupg|id_rsa.*|id_ed25519.*|.*\.pem|.*\.key|credentials.*|.*secret.*)([\\/]|$)/i;
+const SECRET_PATH_RE = /(^|[\\/])(\.env(\..*)?|\.envrc|\.git|\.docker|\.kube|\.ssh|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|\.git-credentials|id_(rsa|ed25519|ecdsa|dsa).*|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.keystore|.*\.jks|credentials.*|.*secret.*)([\\/]|$)/i;
 const KEY_ALLOW = new Set(["Enter", "Escape", "Tab", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Space", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"]);
 const APP_ALLOW = {
   win32: { notepad: "notepad.exe", calculator: "calc.exe", explorer: "explorer.exe", paint: "mspaint.exe" },
@@ -272,12 +272,18 @@ function createControlService(deps = {}) {
     }
     session.generation++;
     session.mode = mode; session.roots = roots;
+    // Downgrading to plan (read-only) also stops in-flight helpers.
+    if (mode === "plan" && previous.mode !== "plan") killChildren();
     try {
       if (options.enabled === true) {
         session.enabled = true; session.killed = false; session.startedAt = now();
         if (!registerShortcut()) throw new Error("Emergency-stop shortcut could not be registered; control remains disabled.");
       } else if (options.enabled === false) {
-        session.enabled = false; unregisterShortcut();
+        session.enabled = false; session.active = false; unregisterShortcut();
+        // Disabling must stop in-flight OS-input helpers too, not
+        // only queued actions (generation bump above): a helper
+        // already typing/clicking otherwise runs to completion.
+        killChildren();
       }
       indicator();
     } catch (error) {
@@ -325,8 +331,7 @@ function createControlService(deps = {}) {
       }
     } catch { /* Exited. */ }
   }
-  function emergencyStop(source = "user") {
-    session.generation++; session.killed = true; session.enabled = false; session.active = false;
+  function killChildren() {
     // Snapshot: children added after this stop must not be killed by
     // its escalation timer, and only the snapshot is removed.
     const targets = [...children];
@@ -336,6 +341,10 @@ function createControlService(deps = {}) {
     setTimeout(() => {
       for (const child of targets) { killChildTree(child, true); children.delete(child); }
     }, 800);
+  }
+  function emergencyStop(source = "user") {
+    session.generation++; session.killed = true; session.enabled = false; session.active = false;
+    killChildren();
     unregisterShortcut();
     audit({ scope: "control", action: "emergency_stop", effect: "deny", detail: source });
     indicator();
@@ -597,7 +606,7 @@ function createControlService(deps = {}) {
         const target = validateScopedPath(args.path, session.roots);
         // Opening an executable/script/shortcut is launching code,
         // not viewing a document.
-        if (/\.(exe|com|bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|url|sh|bash|zsh|appimage|desktop|jar|dll|so|dylib)$/i.test(target)) {
+        if (/\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|wsc|sct|hta|msi|msp|scr|lnk|url|sh|bash|zsh|appimage|desktop|jar|dll|so|dylib|cpl|msc|reg|inf|scf|gadget|application|xbap|msh|msh1|py|pyw|rb|pl|php|ins|isp|run)$/i.test(target)) {
           throw new Error("Executable/script files cannot be opened through control.");
         }
         if (!deps.shell) throw new Error("File opening is unavailable.");

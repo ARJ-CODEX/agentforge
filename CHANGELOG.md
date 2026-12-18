@@ -2,6 +2,16 @@
 
 Official downloads: https://github.com/ARJ-CODEX/agentforge/releases
 
+## Unreleased
+
+## 1.2.16 — 2026-12-18
+
+- Release/platform hardening: desktop `package.json` now declares the `dist:win`/`dist:linux` scripts and Electron/electron-builder devDependencies the CI workflows already invoked, with signing-ready Windows config (`signAndEditExecutable`, SHA-256) that signs only when a real certificate is supplied via CI secrets; builds remain unsigned until then. CI for Windows/Linux/Android generates `SHA256SUMS` and `BUILD-INFO.txt` (Linux also emits `SHA256SUMS.asc` only if a real GPG key secret is configured); tests remain the pre-build gate. Android `versionName`/`versionCode` synced to 1.2.16/1216, the desktop bridge snapshot version now reads from `package.json` instead of a stale literal, and `docs/RELEASE_POLICY.md` documents the gate.
+- Security fixes: code-runner path arguments can no longer escape the workspace through a symlinked parent (existing or not), publish/config/account subcommands and plugin loading are blocked, secret segments such as `.git`, `.envrc`, `.npmrc`, `id_ecdsa`, and `cert.p12` are refused in the runner and scoped control paths, the child environment strips relative `PATH` entries plus `COMSPEC`/`PATHEXT`, disabling control (or downgrading to Plan) kills in-flight helper processes, and the companion bridge rejects unknown approval ids and refuses approval-decision replay.
+- Rust shadow core (phase 1): `rust/` is a dependency-free Rust crate compiled to `rust-core.wasm` and loaded through `rust-core.js`, mirroring the pure permission, secret-resource, redaction, digest, and command-risk functions from `core.js`. JavaScript remains authoritative: the Rust core runs in shadow mode only, reports mismatches without changing any decision, and every loader entry point falls back to the JavaScript result when the module or an input cannot cross the boundary safely. It is not wired into the live permission path, the desktop package, or the Android companion. See `docs/RUST_CORE.md` for parity evidence and measured performance.
+- Documentation: `docs/SECURITY.md`, `docs/CONTROL.md`, `docs/RESEARCH.md`, `docs/RELEASE_POLICY.md`, and `docs/RUST_CORE.md` updated for the security model, control limits, release gate, checksum/signing policy, and Rust shadow core.
+- Tests: `tests/platform-release.test.mjs` (real-process emergency stop and code-runner cancel-all, bridge disconnect/token-expiry/malformed-request errors, workspace symlink-escape and write/read-back, Windows-path simulation, Android manifest/version sync, CI checksum/signing readiness, and `SHA256SUMS` verification), `tests/security-56-audit.test.mjs`, and `tests/rust-core.test.mjs` (golden vectors, targeted audit corpora, and deterministic differential fuzz against the JavaScript oracle). Service worker cache v44.
+
 ## 1.2.15 — 2026-12-18
 
 - CSP fix from the Kimi review of 1.2.13: `frame-ancestors 'none'` was inside the `<meta>` CSP in `index.html`, where browsers ignore it. It is now delivered as a real HTTP response header (`Content-Security-Policy: frame-ancestors 'none'`, plus `X-Frame-Options: DENY`) on companion-bridge responses, and the desktop default session injects the same header for any HTTP(S) main-frame load. The rest of the meta CSP is unchanged; browser-panel views (separate partition) are unaffected.

@@ -66,11 +66,11 @@ Decisions:
 - Windows installer and portable builds are produced by electron-builder in GitHub Actions.
 - Builds are unsigned without an owner-supplied certificate.
 
-## PWA, accessibility, and performance
+## Shared web interface, accessibility, and performance
 
 Decisions:
 
-- The app uses a web app manifest, maskable icons, and a same-origin service worker cache.
+- The shared interface includes a web app manifest, maskable icons, and a same-origin service worker cache, implemented in source for HTTPS/localhost serving. No Web/PWA build is published as an official download; the official downloads are the native Android, Windows, and Linux builds.
 - Controls use native buttons, labels, focus-visible states, 44-pixel touch targets, aria labels, live regions, Escape handling, and reduced-motion support.
 - No framework, CDN, or polling is used.
 - Search and storage writes are debounced; large lists are paginated; caches and histories are bounded.
@@ -92,13 +92,13 @@ Decisions:
 - AI changes are proposals only. They must pass through a bounded line diff and explicit Apply/Reject review; applying creates a checkpoint and an unsaved draft, never a silent save.
 - GitHub import is public and read-only. It validates owner/repository/branch/path, excludes secret and binary paths, caps file/project sizes, reports truncated trees, and supports cancellation.
 - ZIP export uses stored entries generated locally. ZIP import validates paths, entry counts, sizes, binary content, and secret paths; deflated entries use the platform `DecompressionStream` when available.
-- The command planner explains and risk-scores commands but does not execute them in browser/Android. Execution is available only through a user-connected MCP server after explicit approval, with output stored in the project log.
+- The command planner explains and risk-scores commands but does not execute them in browser/Android. On Windows/Linux desktop, the chat Terminal panel, the Code Studio command runner, and the agent `code_run_command` tool run one allowlisted test/build command at a time (no shell, native approval, read-only git only). Execution through a user-connected MCP server also requires explicit approval, with output stored in the project log.
 - Secret-like files are excluded from AI context, project export, ZIP export, and full backup export. Likely inline secrets are redacted from AI context.
 - Large projects are bounded and paginated in the explorer/search/diff views. Drafts autosave locally, while Save remains an explicit saved-version boundary so Back can ask only when unsaved drafts exist.
 
 Known limitations:
 
-- This is not a full language-server IDE: no semantic IntelliSense, debugger, integrated terminal, Git commit/push, or arbitrary local execution.
+- This is not a full language-server IDE: no semantic IntelliSense, debugger, full interactive (PTY) terminal, Git commit/push, or arbitrary local execution. Multi-file editing, per-file diff review, checkpoints, and batch undo are implemented.
 - Syntax highlighting is a safe preview tokenizer, not a complete parser for every language.
 - GitHub import does not authenticate, so private repositories and high-volume imports are intentionally unsupported.
 - Browser storage quotas limit total local project size; export JSON/ZIP backups for large work.

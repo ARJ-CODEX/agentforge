@@ -27,7 +27,7 @@ const DEFAULT_MAX_CONCURRENT = 2;
 
 /* Secret-bearing path segments, wherever they appear in a token:
    ".env", "HEAD:.env", "config/credentials.json", "x.pem:stream". */
-const SECRET_TOKEN_RE = /(^|[/\\:])(\.env(\..*)?|\.ssh|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|\.git-credentials|id_(rsa|ed25519|ecdsa|dsa)(\..*)?|credentials(\..*)?|.*secret.*|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.keystore|.*\.jks)([/\\:]|$)/i;
+const SECRET_TOKEN_RE = /(^|[/\\:])(\.env(\..*)?|\.envrc|\.git|\.docker|\.kube|\.ssh|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|\.git-credentials|id_(rsa|ed25519|ecdsa|dsa)(\..*)?|credentials(\..*)?|.*secret.*|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.keystore|.*\.jks)([/\\:]|$)/i;
 
 /* Inline-code / code-loading flags per executable. Matching is on
    whole tokens plus bundled short flags (python -Ic, node -pe). */
@@ -157,6 +157,30 @@ function inlineCodeViolation(name, args, options = {}) {
       }
       const install = installViolation(name, args);
       if (install) return install;
+      /* Publish/config/account/link subcommands mutate state outside
+         the workspace (registry, global config, home dotfiles) or
+         spawn an interactive shell/editor — outside this runner's
+         test/build purpose, however the approval dialog is worded. */
+      const BLOCKED_SUBCOMMANDS = {
+        npm: ["publish","unpublish","deprecate","dist-tag","access","token","login","logout","adduser","link","unlink","config","explore","edit","version","cache","prune","rebuild","star","unstar"],
+        pnpm: ["publish","config","link","unlink","setup","env","login","logout","version"],
+        yarn: ["publish","config","link","unlink","login","logout","global","version"],
+        bun: ["publish","link","unlink"],
+        bundle: ["config","gem"],
+        cargo: ["publish","yank","login","logout","owner"],
+        deno: ["publish","deploy"],
+        dotnet: ["workload"]
+      };
+      if ((BLOCKED_SUBCOMMANDS[name] || []).includes(firstSub)) {
+        return `Subcommand "${name} ${firstSub}" is blocked in the code runner (publishes, changes global config/account state, or opens a shell/editor). Run tests/builds here; do that step yourself.`;
+      }
+      if (name === "npm" && firstSub === "audit" && args.some((a) => a.toLowerCase() === "fix"))
+        return "npm audit fix modifies dependencies and is blocked in the code runner.";
+      if (name === "dotnet" && firstSub === "nuget" &&
+          args.some((a) => ["push","delete"].includes(a.toLowerCase())))
+        return "dotnet nuget push/delete is blocked in the code runner.";
+      if (name === "go" && firstSub === "env" && args.some((a) => a === "-w" || a === "-u"))
+        return "go env -w/-u writes persistent Go configuration outside the workspace and is blocked.";
       if (["pnpm", "yarn", "bundle"].includes(name)) {
         const nested = nestedExecViolation(name, args);
         if (nested) return nested;
@@ -168,6 +192,16 @@ function inlineCodeViolation(name, args, options = {}) {
           if (inner) return `${name} ${firstSub}: ${inner}`;
           if (SHELL_OR_REPL.has(firstSub)) return `${name} into a shell/REPL (${firstSub}) is blocked.`;
         }
+      }
+      return "";
+    }
+    case "pytest": {
+      // -p loads an arbitrary plugin module; only disabling a
+      // built-in plugin (-p no:cacheprovider) is a test-runner form.
+      for (let i = 0; i < args.length; i++) {
+        const value = args[i] === "-p" ? args[i + 1] : args[i].startsWith("-p") && args[i].length > 2 ? args[i].slice(2) : null;
+        if (value !== null && value !== undefined && !String(value).startsWith("no:"))
+          return "pytest -p loads an arbitrary plugin module and is blocked (only -p no:<plugin> is allowed).";
       }
       return "";
     }
@@ -335,31 +369,55 @@ function validatePathArgs(parsed, cwd, workspaceRoots) {
     if (/^https?:\/\//i.test(value)) return;
     if (hasWindowsAlias(value)) throw new Error(`Argument "${token}" uses a blocked Windows path alias.`);
     const resolved = path.resolve(cwd, value);
+    /* Resolve the deepest existing ancestor, then re-join the
+       not-yet-existing tail: a symlinked parent must not launder
+       an outside path just because the leaf does not exist yet
+       (link/new.js, --prefix link/sub). */
+    let probe = resolved;
+    while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
     let real = resolved;
-    try { real = fs.realpathSync(resolved); } catch { /* Not existing yet: lexical check. */ }
+    try {
+      const suffix = path.relative(probe, resolved);
+      real = suffix ? path.join(fs.realpathSync(probe), suffix) : fs.realpathSync(probe);
+    } catch { /* Lexical check below still applies. */ }
     if (!roots.some((root) => isInsideRoot(real, root))) {
       throw new Error(`Argument "${token}" points outside the configured workspace roots.`);
     }
   };
+  const checkValue = (value, token, force = false) => {
+    if (/^https?:\/\//i.test(String(value || ""))) return;
+    // Classpath-style lists and key=value path settings
+    // (php -d auto_prepend_file=link/x, --config a.b=link/x).
+    for (const part of String(value || "").split(/[:;]/)) {
+      const eq = part.lastIndexOf("=");
+      const candidate = eq > 0 && /[/\\]/.test(part.slice(eq + 1)) ? part.slice(eq + 1) : part;
+      if (candidate === "./..." || candidate === "...") continue; // Go package pattern, not a path.
+      if (candidate && (force || /[/\\]/.test(candidate) || path.isAbsolute(candidate))) check(candidate, token);
+    }
+  };
   const VALUE_OPTS = new Set(["--prefix","--dir","--cwd","-C","--directory","-f","--file",
     "--manifest-path","--target-dir","-p","--project-dir","--project","--config",
-    "--workspace","-w","--root","--out-dir","--output","-o"]);
+    "--workspace","-w","--root","--out-dir","--output","-o","--init-script","-I",
+    "--script-shell","-cp","-classpath","--class-path","--module-path","--source-path",
+    "-d","--define"]);
   const args = parsed.args;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--") continue;
     const eq = arg.indexOf("=");
-    if (arg.startsWith("-") && eq > 0) {
-      const value = arg.slice(eq + 1);
-      if (path.isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value) || value.split(/[\\/]/).includes("..")) check(value, arg);
+    if (arg.startsWith("-") && eq > 0) { checkValue(arg.slice(eq + 1), arg); continue; }
+    if (VALUE_OPTS.has(arg)) { checkValue(args[i + 1], arg, true); i++; continue; }
+    const bundled = arg.match(/^-(?:cp|classpath|I|C|f|p|o)(.+)$/);
+    if (bundled) { checkValue(bundled[1], arg, true); continue; }
+    if (arg.startsWith("-")) {
+      // Other bundled value flags carrying a path (-xlink/y, -x/y).
+      const rest = arg.slice(2);
+      if (/^-[A-Za-z]/.test(arg) && /[/\\]/.test(rest)) checkValue(rest, arg);
       continue;
     }
-    if (VALUE_OPTS.has(arg)) { check(args[i + 1], arg); i++; continue; }
-    const bundled = arg.match(/^-[Cfpo](.+)$/);
-    if (bundled) { check(bundled[1], arg); continue; }
-    if (arg.startsWith("-")) continue;
-    if (path.isAbsolute(arg) || /^[A-Za-z]:[\\/]/.test(arg) ||
-        arg.split(/[\\/]/).includes("..")) check(arg, arg);
+    // Any path-like positional (node link/app.js, src/app.js):
+    // plain names/subcommands/versions are not paths.
+    if (/[/\\]/.test(arg) || arg === "..") checkValue(arg, arg);
   }
 }
 
@@ -396,7 +454,7 @@ const DANGEROUS_ENV_EXACT = new Set([
   "SHELLOPTS", "ZDOTDIR", "ELECTRON_RUN_AS_NODE", "GIT_SSH", "GIT_SSH_COMMAND",
   "GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER", "GIT_DIR", "GIT_WORK_TREE",
   "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "AWS_PROFILE", "KUBECONFIG",
+  "COMSPEC", "PATHEXT", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "AWS_PROFILE", "KUBECONFIG",
   "DOCKER_HOST", "PSMODULEPATH", "MAKEFLAGS", "MAKEFILES",
   "RUSTFLAGS", "GOFLAGS", "GOPROXY", "MAVEN_OPTS", "GRADLE_OPTS",
   "BUNDLE_GEMFILE", "GEM_HOME", "GEM_PATH", "DOTNET_CLI_HOME", "NUGET_PACKAGES",
@@ -424,6 +482,16 @@ function cleanEnv(env, options = {}) {
     // Credential-bearing URLs (postgres://user:pass@host, redis://:pass@…)
     if (/(_url|_uri)$/i.test(key) && /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]*@/i.test(String(value || ""))) continue;
     if (/^(DATABASE|REDIS|MONGO|AMQP|MYSQL|POSTGRES)/i.test(key) && /(_url|_uri|_dsn)$/i.test(key)) continue;
+    if (upper === "PATH") {
+      /* Relative PATH entries (".", "bin") resolve against the
+         workspace cwd, letting a dropped-in binary shadow the
+         allowlisted tool name. Keep absolute entries only. */
+      const sep = /(^|;)[A-Za-z]:[\\/]/.test(value) ? ";" : ":";
+      const kept = String(value).split(sep).filter((entry) =>
+        path.isAbsolute(entry) || /^[A-Za-z]:[\\/]/.test(entry) || entry.startsWith("\\\\"));
+      if (kept.length) out[key] = kept.join(sep);
+      continue;
+    }
     out[key] = value;
   }
   out.CI = "true"; // Never inherit CI=false; runs are non-interactive.

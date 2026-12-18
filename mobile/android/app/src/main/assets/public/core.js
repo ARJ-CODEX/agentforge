@@ -387,7 +387,7 @@
       id: cleanId(raw.id, "message", seen), role,
       content: str(raw.content, LIMITS.text),
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
-      status: ["complete", "error", "cancelled"].includes(raw.status) ? raw.status : "complete",
+      status: ["complete", "error", "cancelled", "streaming", "interrupted"].includes(raw.status) ? raw.status : "complete",
       attachments: (() => { const seenAttachments = new Set(); return arr(raw.attachments, LIMITS.attachmentsPerMessage).map((item) => normalizeAttachment(item, seenAttachments)).filter(Boolean); })()
     };
     const toolName = str(raw.name, 128).trim();
@@ -722,7 +722,8 @@
     return {
       id: cleanId(raw.id, "memory", seen), text,
       tags: arr(raw.tags, 20).map((t) => str(t, 60).trim()).filter(Boolean),
-      pinned: bool(raw.pinned), createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000)
+      pinned: bool(raw.pinned), createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
+      updatedAt: num(raw.updatedAt, raw.createdAt || Date.now(), 0, 4102444800000)
     };
   }
   function normalizeDocument(raw, seen = new Set()) {
@@ -2286,9 +2287,77 @@
     return {
       version: 1, providers: [provider], agents,
       conversations: [], conversationFolders: [], memories: [], documents: [], tasks: [], workflows: [], schedules: [], mcpServers: [], mediaJobs: [], mediaAssets: [], prompts: [], promptHistory: [], codeProjects: [codeProjectTemplate("web")], codeSnippets: [],
-      activity: [], companion: normalizeCompanion({}), quotaSnapshots: [], skills: emptySkillsState(), support: defaultSupport(), settings: { activeAgentId: agents[0].id, activeConversationId: "", selectedConversationFolderId: "all", theme: "main", motion: "system", composerColor: "black", requireToolApproval: true, workIntensity: "balanced", reasoningLevel: "auto", permissionMode: "ask", permissionRules: [], workspaceRoots: [], childAgentMaxDepth: 1, activeCodeProjectId: "", codeWrap: false, codeFontSize: 14, codeTabSize: 2 },
+      activity: [], tombstones: { conversations: [], memories: [] }, companion: normalizeCompanion({}), quotaSnapshots: [], skills: emptySkillsState(), support: defaultSupport(), settings: { activeAgentId: agents[0].id, activeConversationId: "", selectedConversationFolderId: "all", theme: "main", motion: "system", composerColor: "black", requireToolApproval: true, workIntensity: "balanced", reasoningLevel: "auto", permissionMode: "ask", permissionRules: [], workspaceRoots: [], childAgentMaxDepth: 1, activeCodeProjectId: "", codeWrap: false, codeFontSize: 14, codeTabSize: 2 },
       usage: { requests: 0, estimatedTokens: 0, toolCalls: 0 }, usageEvents: []
     };
+  }
+
+  function normalizeTombstones(raw) {
+    const clean = (list) => {
+      const byId = new Map();
+      for (const item of arr(list, 2000)) {
+        if (!item || typeof item !== "object") continue;
+        const id = str(item.id, 100);
+        if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) continue;
+        const at = num(item.at, 0, 0, 4102444800000);
+        if (!byId.has(id) || byId.get(id) < at) byId.set(id, at);
+      }
+      return [...byId.entries()].map(([id, at]) => ({ id, at })).sort((a, b) => b.at - a.at).slice(0, 1000);
+    };
+    const source = raw && typeof raw === "object" ? raw : {};
+    return { conversations: clean(source.conversations), memories: clean(source.memories) };
+  }
+  function memoryKey(text) {
+    return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+  }
+  /* Union merge for multi-tab / mirror recovery: neither copy may
+     clobber the other. Per item the newer updatedAt wins; a tombstone
+     newer than the item keeps a deletion deleted. Everything outside
+     conversations/memories/folders/tombstones stays from local. */
+  function mergeWorkspaceStates(local, remote) {
+    const base = local && typeof local === "object" ? local : {};
+    const other = remote && typeof remote === "object" ? remote : {};
+    const tombstones = normalizeTombstones({
+      conversations: [...(base.tombstones?.conversations || []), ...(other.tombstones?.conversations || [])],
+      memories: [...(base.tombstones?.memories || []), ...(other.tombstones?.memories || [])]
+    });
+    const dead = {
+      conversations: new Map(tombstones.conversations.map((t) => [t.id, t.at])),
+      memories: new Map(tombstones.memories.map((t) => [t.id, t.at]))
+    };
+    const union = (a, b, stamp, deadMap) => {
+      const byId = new Map();
+      for (const item of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+        if (!item || !item.id) continue;
+        const prev = byId.get(item.id);
+        if (!prev || stamp(item) >= stamp(prev)) byId.set(item.id, item);
+      }
+      return [...byId.values()].filter((item) => !(deadMap.get(item.id) > stamp(item)));
+    };
+    const conversations = union(base.conversations, other.conversations,
+      (c) => Number(c.updatedAt || c.createdAt || 0), dead.conversations)
+      .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0)).slice(0, LIMITS.conversations);
+    const memories = union(base.memories, other.memories,
+      (m) => Number(m.updatedAt || m.createdAt || 0), dead.memories)
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, LIMITS.memories);
+    const conversationFolders = union(base.conversationFolders, other.conversationFolders,
+      (f) => Number(f.updatedAt || f.createdAt || 0), new Map()).slice(0, LIMITS.conversationFolders);
+    return { ...base, conversations, memories, conversationFolders, tombstones };
+  }
+  /* A reply that was streaming when the app died is kept, marked
+     interrupted, never silently dropped or shown as complete. */
+  function recoverInterruptedMessages(state) {
+    let recovered = 0;
+    for (const conversation of (state && state.conversations) || []) {
+      for (const message of conversation.messages || []) {
+        if (message.status === "streaming") {
+          message.status = "interrupted";
+          message.content = `${String(message.content || "").trim()}\n\n[Interrupted — partial response kept.]`.trim();
+          recovered++;
+        }
+      }
+    }
+    return recovered;
   }
   function normalizeState(raw) {
     const fallback = defaultState();
@@ -2340,6 +2409,7 @@
         id: cleanId(a.id, "activity", s), type: str(a.type, 60, "info"),
         message: str(a.message, 1000), createdAt: num(a.createdAt, Date.now(), 0, 4102444800000)
       } : null).filter(Boolean); })(),
+      tombstones: normalizeTombstones(raw.tombstones),
       companion: normalizeCompanion(raw.companion),
       quotaSnapshots: arr(raw.quotaSnapshots, 100).map(normalizeQuotaSnapshot).filter(Boolean),
       skills: normalizeSkillsState(raw.skills),
@@ -2637,7 +2707,7 @@
     async initialize(signal) {
       const result = await this.request("initialize", {
         protocolVersion: "2025-03-26", capabilities: {},
-        clientInfo: { name: "AgentForge", version: "1.2.9" }
+        clientInfo: { name: "AgentForge", version: "1.2.16" }
       }, signal);
       this.protocolVersion = str(result && result.protocolVersion, 40, "2025-03-26");
       await this.request("notifications/initialized", {}, signal).catch(() => null);
@@ -4275,8 +4345,8 @@
     // External boundary: a path resource, or an absolute path named inside
     // a shell command, outside every configured workspace root.
     let externalPath = "";
-    if (roots.length && resourceKind === "path" && !isInsideRoots(resource, roots)) externalPath = resource;
-    if (roots.length && !externalPath && resourceKind === "command") {
+    if (resourceKind === "path" && !isInsideRoots(resource, roots)) externalPath = resource;
+    if (!externalPath && resourceKind === "command") {
       for (const token of resource.split(/[\s"'`;,|&<>()]+/)) {
         const cleaned = token.replace(/^[=:\-]+/, "");
         if (/^(\/|[A-Za-z]:[\/\\]|~\/|\.\.\/)/.test(cleaned) && cleaned.length > 1 && !isInsideRoots(cleaned, roots)) {
@@ -5406,7 +5476,7 @@
     compareVersions, validateSkillManifest, parseSkillPack, emptySkillsState, normalizeSkillsState, installSkillPack,
     uninstallSkill, setSkillGlobalEnabled, setSkillAgentEnabled, skillEffectiveEnabled, activeSkillsForAgent,
     skillCatalogView, exportInstalledSkills, skillPromptForAgent, setSkillPreference, parsePortableSkillMarkdown, exportPortableSkill, resolveRunPlan, PERMISSION_MODES, permissionModeFor, toolPermissionDecision, aggregateUsage,
-    normalizeConversation, normalizeConversationFolder, sortConversations, searchConversations, conversationFolderCounts,
+    normalizeConversation, normalizeConversationFolder, normalizeTombstones, memoryKey, mergeWorkspaceStates, recoverInterruptedMessages, sortConversations, searchConversations, conversationFolderCounts,
     conversationExportData, conversationsToMarkdown, parseConversationImport, applyConversationImport, undoConversationImport,
     classifyAttachment, normalizeAttachment, extractTextAttachment, extractPdfAttachment, attachmentContextText,
     providerSupportsVision, attachmentWarningsForProvider, COMPANION_SCOPES, normalizeCompanion, companionStatusLabel,

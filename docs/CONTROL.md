@@ -37,6 +37,6 @@ Actions are rate-limited, run one at a time, and recorded in a redacted local au
 - Windows OS input uses a fixed PowerShell helper (`SendKeys` / `mouse_event`) with shell-free process spawning and allowlisted keys. Text is passed through an environment variable, never interpolated into a script.
 - Linux X11 OS input uses `xdotool` if installed. Wayland compositors deliberately restrict synthetic input and capture; `wtype`/`ydotool` and portal consent may be required, and some actions will report unsupported.
 - Electron does not expose focusing arbitrary external windows. AgentForge offers AgentForge focus, window-title listing, and allowlisted app launch instead of pretending otherwise.
-- Web, PWA, and Android builds cannot control the computer. They show the Control section with an honest unavailable state.
+- Android and browser contexts cannot control the computer. They show the Control section with an unavailable state. No Web/PWA build is published as an official download.
 
 Agent `navigate` and `inspect` are sensitive in every mode, including Auto / Safe and Full Access. If control status cannot be confirmed or the mode is invalid/corrupt, execution fails closed. Approval requests are rate-limited and confirmed in the native main-process dialog. Queued actions re-check the session generation before running, so emergency stop, disable, or reconfiguration invalidates queued work. If the visible indicator or emergency-stop shortcut cannot be established, control stays disabled.

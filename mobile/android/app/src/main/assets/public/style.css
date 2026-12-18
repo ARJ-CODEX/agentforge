@@ -31,7 +31,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .sidebar-foot{margin-top:auto;color:var(--muted);font-size:.875rem;line-height:1.5}
 .credit{color:var(--gold);font-weight:700;letter-spacing:.18em}
 .shell{min-width:0;display:flex;flex-direction:column}
-.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;padding:14px 22px;border-bottom:1px solid var(--line);background:rgba(11,11,15,.82);backdrop-filter:blur(16px)}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;padding:14px 22px;border-bottom:1px solid var(--line);background:rgba(11,11,15,.82);}
 .topbar-title{min-width:0;flex:1}
 .topbar h1{font-size:1.25rem;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar p{margin:2px 0 0;color:var(--muted);font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -77,7 +77,7 @@ input[type="checkbox"]{width:22px;min-height:22px;accent-color:var(--gold)}
 .message.user{justify-self:end;background:linear-gradient(145deg,rgba(217,4,41,.9),rgba(140,2,27,.95));border-bottom-right-radius:6px}
 .message.assistant{justify-self:start;background:linear-gradient(160deg,#22222e,#15151d);border:1px solid var(--line);border-bottom-left-radius:6px}
 .message .meta{display:block;margin-bottom:6px;color:rgba(255,255,255,.72);font-size:.875rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
-.composer{position:sticky;bottom:14px;margin-top:16px;background:rgba(18,18,24,.94);border:1px solid var(--line);border-radius:20px;padding:12px;box-shadow:var(--shadow);backdrop-filter:blur(14px)}
+.composer{position:sticky;bottom:14px;margin-top:16px;background:rgba(18,18,24,.94);border:1px solid var(--line);border-radius:20px;padding:12px;box-shadow:var(--shadow);}
 .composer textarea{min-height:64px;max-height:180px}
 .typing{display:inline-flex;gap:5px;align-items:center;color:var(--muted)}
 .typing i{width:7px;height:7px;border-radius:50%;background:var(--gold);animation:pulse 1s infinite}
@@ -272,8 +272,8 @@ a{transition:color var(--dur-fast),opacity var(--dur-fast)}
 .code-file{contain-intrinsic-size:auto 46px}
 .code-diff-line{contain-intrinsic-size:auto 22px}
 .grid>.card,.code-outline,.code-preview-card,.code-diff-card{content-visibility:auto;contain-intrinsic-size:auto 190px}
-.topbar{backdrop-filter:blur(12px)}
-.composer{backdrop-filter:blur(10px)}
+.topbar{}
+.composer{}
 @media (max-width:900px),(pointer:coarse){
 .topbar,.composer{backdrop-filter:none}
 .topbar{background:rgba(11,11,15,.96)}
@@ -1056,3 +1056,52 @@ details[open]>.collapsible-summary .collapsible-hint{display:none}
 .thinking-bubble:not([open]) .thinking-tail{display:none}
 @media (prefers-reduced-motion:reduce){.collapsible-summary::after{transition:none}}
 html[data-motion="reduced"] .collapsible-summary::after{transition:none}
+
+/* 1.2.10 MiniMax design fixes + mobile smoothness.
+   Motion is transform/opacity only; no backdrop blur anywhere. */
+.topbar,.composer,.sidebar,.modal,.toast{backdrop-filter:none!important}
+.pill{border-color:#8A7A45;background:#1C1C24}
+html[data-theme="light"] .pill{background:#fff8e6;border-color:#8A7A45;color:#6b5410}
+.context-fill{border-color:#6B6B78;background:#1C1C24;min-height:44px}
+html[data-theme="light"] .context-fill{background:#f4f1e8}
+.composer-footer select{min-height:44px;border:1px solid #6B6B78;background:#1C1C24}
+html[data-theme="light"] .composer-footer select{background:#ffffff}
+.composer-send{width:96px;min-width:88px;max-width:120px;flex:0 0 auto;min-height:44px}
+.topbar .icon-button{background:#2A2A33;border:1px solid #6B6B78;font-size:20px;line-height:1}
+html[data-theme="light"] .topbar .icon-button{background:#efe9da}
+.topbar .icon-button svg{width:20px;height:20px}
+.chat-panel .message{content-visibility:auto;contain-intrinsic-size:auto 120px}
+.sidebar,.chat-main .conversation-panel,.chat-side-panel{will-change:transform}
+@media(max-width:560px){
+  .chat-panel{padding:6px 8px calc(8px + env(safe-area-inset-bottom))}
+  .chat-panel .composer{padding:8px;border-radius:16px;margin-top:6px}
+  .composer textarea{min-height:44px;height:52px;max-height:120px}
+  .attachment-actions{position:absolute;top:8px;right:8px;margin:0;gap:6px;z-index:2}
+  .attachment-actions .muted{display:none}
+  .attachment-actions .attach-icon{width:44px;height:44px}
+  .composer textarea{padding-right:104px}
+  .composer-footer{flex-wrap:nowrap;gap:6px;margin-top:6px}
+  .composer-footer-field{flex:1 1 auto;min-width:0}
+  .composer-footer select{max-width:100%;padding:6px 20px 6px 9px;font-size:.88rem}
+  .composer-thinking-field{flex:0 1 92px}
+  .context-fill{padding:6px 7px;font-size:.82rem;flex:0 0 auto}
+  .composer-send{width:88px;flex:0 0 88px}
+  .topbar .icon-button{width:44px;height:44px}
+  body.chat-view .topbar{padding:6px 10px}
+}
+@media (prefers-reduced-motion:reduce){.sidebar,.chat-main .conversation-panel,.chat-side-panel{will-change:auto}}
+html[data-motion="reduced"] .sidebar,html[data-motion="reduced"] .chat-main .conversation-panel,html[data-motion="reduced"] .chat-side-panel{will-change:auto}
+
+/* RTL: Arabic/Persian/Hebrew chat text (dir=auto in app.js) aligns to its
+   own start edge; English is unchanged. */
+.composer textarea{text-align:start}
+.message-body,.partial-response,.thinking-tail,.collapsible-body{text-align:start;unicode-bidi:plaintext}
+.message-body{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* 1.2.15: composer grows with the draft so the full text stays visible,
+   capped at 42dvh (38dvh on phones); past the cap it scrolls inside. */
+.composer textarea{height:auto;min-height:56px;max-height:min(240px,42dvh);resize:none;overflow-y:hidden;field-sizing:content}
+.composer textarea.composer-textarea-capped{overflow-y:auto;overscroll-behavior:contain}
+@media(max-width:560px){
+  .composer textarea{height:auto;min-height:52px;max-height:min(220px,38dvh)}
+}

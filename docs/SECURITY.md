@@ -18,12 +18,12 @@
 - Downloads and device permissions are blocked. Popups become tabs only for safe http/https URLs.
 - Agent-requested navigation requires explicit approval and local audit recording.
 - Closing the panel or quitting destroys browser views, iframes, timers, and connections.
-- Web/Android iframe embedding is sandboxed; sites may refuse embedding.
+- Browser/Android iframe embedding is sandboxed; sites may refuse embedding.
 
 ## Visual annotation
 
 - Desktop annotation capture is an explicit user action through validated IPC; browser pages still receive no preload, Node access, or AgentForge IPC.
-- Web/Android cannot capture cross-origin iframes, so the user supplies a screenshot/image.
+- Browser/Android cannot capture cross-origin iframes, so the user supplies a screenshot/image.
 - Screenshots can contain private information. Nothing is sent until the user attaches and sends a chat message.
 - Page query strings/fragments are stripped and secret-like notes are redacted before chat attachment.
 
