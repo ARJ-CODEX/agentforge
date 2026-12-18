@@ -208,6 +208,16 @@
     }
     root.append(card);
   }
+  function storedWorkspaceRoots() {
+    try {
+      const state = JSON.parse(localStorage.getItem("agentforge.v1") || "null") || {};
+      const roots = [...((state.settings || {}).workspaceRoots || [])];
+      for (const project of state.codeProjects || []) {
+        roots.push(...(((project || {}).config || {}).workspaceRoots || []));
+      }
+      return roots.filter(Boolean).slice(0, 50);
+    } catch { return []; }
+  }
   function renderDevServer(root, rerender) {
     const card = el("section", "card ports-card");
     card.append(el("h3", "", "Start a dev server"),
@@ -223,7 +233,7 @@
     card.append(grid, approval, button("Start dev server", "primary-button", async () => {
       const result = await run(() => api().startDevServer({
         name: name.value, command: command.value, cwd: cwd.value,
-        port: Number(port.value) || 0
+        port: Number(port.value) || 0, workspaceRoots: storedWorkspaceRoots()
       }), "Dev server started on localhost.");
       if (result) await refreshStatus();
       rerender();
