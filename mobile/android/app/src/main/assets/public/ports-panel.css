@@ -1,0 +1,57 @@
+/* AgentForge System Ports: readable, animated, no overflow. */
+.ports-page{display:grid;gap:16px;max-width:1180px;margin:0 auto;padding:4px 4px 96px}
+.ports-card,.ports-hero{overflow:hidden}
+.ports-hero{background:linear-gradient(135deg,rgba(190,10,28,.32),rgba(20,20,24,.96) 55%,rgba(212,175,55,.18));border-color:rgba(212,175,55,.45)}
+.ports-hero h2{font-size:clamp(1.6rem,4vw,2.4rem);margin:0 0 8px}
+.ports-security{font-weight:700;color:#f4d47c}
+.ports-message{margin:0;padding:13px 15px;border:1px solid var(--border,#444);border-radius:14px;background:var(--surface,#17171c);font-size:1rem;overflow-wrap:anywhere}
+.ports-message.success{border-color:#2e9e62}.ports-message.error{border-color:#e5484d}
+.ports-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.ports-head h3,.ports-card>h3{margin-top:0}
+.ports-tools{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,260px);gap:10px;margin:14px 0}
+.ports-input{width:100%;min-height:44px;box-sizing:border-box;border:1px solid var(--border,#4a4a52);border-radius:12px;background:var(--input,#101014);color:inherit;padding:10px 12px;font:inherit;font-size:1rem}
+.ports-list{display:grid;gap:10px}
+.ports-row,.ports-managed{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;padding:14px;border:1px solid var(--border,#3a3a42);border-radius:16px;background:rgba(255,255,255,.025);transition:transform .18s ease,border-color .18s ease}
+.ports-row:hover,.ports-managed:hover{transform:translateY(-1px);border-color:rgba(212,175,55,.55)}
+.ports-row-main{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.ports-row-main strong{font-size:1.25rem;color:#f4d47c}
+.ports-row-main span{font-size:1rem;font-weight:650}
+.ports-row-main small,.ports-field small{font-size:.9rem;color:var(--muted,#b8b8c2)}
+.ports-warning{color:#ffb4ab!important}
+.ports-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.ports-actions button,.ports-card>button{min-height:44px}
+.ports-managed{display:block}
+.ports-managed>strong{font-size:1.05rem;overflow-wrap:anywhere}
+.ports-badge{display:inline-block;margin-inline-start:8px;padding:3px 9px;border-radius:999px;background:rgba(212,175,55,.16);color:#f4d47c;font-size:.88rem;font-weight:700}
+.ports-logs{max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#08080a;border:1px solid #333;border-radius:12px;padding:12px;font-size:.92rem;line-height:1.45}
+.ports-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
+.ports-field{display:grid;gap:6px;font-weight:650;min-width:0}
+.ports-check{display:flex;align-items:flex-start;gap:10px;margin:14px 0;font-size:1rem;line-height:1.45;cursor:pointer}
+.ports-check input{width:22px;height:22px;flex:0 0 auto;accent-color:#c8102e}
+.ports-danger-zone{border-color:rgba(229,72,77,.55)}
+.ports-token{display:grid;gap:8px;margin:14px 0;padding:14px;border:1px solid #d4af37;border-radius:14px;background:rgba(212,175,55,.09)}
+.ports-token code{font-size:1rem;overflow-wrap:anywhere;user-select:all}
+.ports-audit{display:grid;gap:7px}
+.ports-audit p{margin:0;padding:9px 11px;border-radius:10px;background:rgba(255,255,255,.03);overflow-wrap:anywhere}
+@media(max-width:760px){
+  .ports-tools,.ports-grid{grid-template-columns:1fr}
+  .ports-row{flex-direction:column}
+  .ports-actions{justify-content:flex-start;width:100%}
+  .ports-actions button{flex:1 1 auto}
+  .ports-head>button{width:100%}
+}
+@media(prefers-reduced-motion:reduce){
+  .ports-row,.ports-managed{transition:none}
+  .ports-row:hover,.ports-managed:hover{transform:none}
+}
+/* Keep every sidebar section reachable when System gains another item. */
+.sidebar>*{flex:0 0 auto}
+
+/* Motion polish: port rows and status messages. */
+.ports-row,.ports-managed,.ports-message{transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .18s ease,border-color .18s ease}
+.ports-row,.ports-managed{animation:motion-row-in .3s cubic-bezier(.22,1,.36,1) both}
+.ports-message.success{animation:motion-box-in .32s cubic-bezier(.2,1.25,.32,1) both}
+.ports-message.error{animation:motion-error-in .34s cubic-bezier(.22,1,.36,1) both}
+@media(hover:hover) and (pointer:fine){.ports-row:hover,.ports-managed:hover{transform:translate3d(3px,0,0)}}
+@media(prefers-reduced-motion:reduce){.ports-row,.ports-managed,.ports-message{animation:none;transition:none}}
+html[data-motion="reduced"] .ports-row,html[data-motion="reduced"] .ports-managed,html[data-motion="reduced"] .ports-message{animation:none;transition:none}
