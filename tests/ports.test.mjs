@@ -166,8 +166,8 @@ test("dev server requires approval, binds localhost env, logs, stops without zom
   await close(probe);
   const manager = new PortManager({ confirmAction: async () => true });
   try {
-    await assert.rejects(() => new PortManager().startDevServer({ command: "node server.cjs", cwd: dir, port, approved: true }), /Native main-process approval is unavailable/);
-    const server = await manager.startDevServer({ name: "Fixture", command: "node server.cjs", cwd: dir, port });
+    await assert.rejects(() => new PortManager().startDevServer({ command: "node server.cjs", cwd: dir, port, approved: true, workspaceRoots: [dir] }), /Native main-process approval is unavailable/);
+    const server = await manager.startDevServer({ name: "Fixture", command: "node server.cjs", cwd: dir, port, workspaceRoots: [dir] });
     let body = "";
     for (let i = 0; i < 40 && !body; i++) {
       try { body = (await request(port)).body; } catch { await sleep(50); }

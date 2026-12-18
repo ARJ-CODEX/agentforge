@@ -38,7 +38,7 @@ const SECRET_TOKEN_RE = /(^|[/\\:])(\.env(\..*)?|\.ssh|\.aws|\.gnupg|\.npmrc|\.p
    shells/REPLs are refused outright, and package-manager nesting
    recurses. Global options before `exec` (pnpm --filter x exec …,
    yarn workspace x exec …) are skipped when locating it. */
-const SHELL_OR_REPL = new Set(["sh","bash","zsh","fish","cmd","powershell","pwsh","irb","pry","rails-console"]);
+const SHELL_OR_REPL = new Set(["sh","bash","zsh","fish","cmd","powershell","pwsh","irb","pry","rails-console","console"]);
 function nestedExecViolation(name, args) {
   const at = args.findIndex((arg) => arg === "exec");
   if (at < 0) return "";
@@ -48,6 +48,8 @@ function nestedExecViolation(name, args) {
   if (/[/\\]/.test(rest[0])) return `Path-qualified nested commands (${name} exec ${rest[0]}) are blocked; use the bare tool name.`;
   const nested = path.basename(rest[0]).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
   if (SHELL_OR_REPL.has(nested)) return `${name} exec into a shell/REPL (${nested}) is blocked.`;
+  if (nested === "rails" && ["console","c","runner","r"].includes(String(rest[1]||"").toLowerCase()))
+    return `${name} exec rails console/runner is blocked.`;
   if (nested === "npx") return "npx downloads and runs remote code and is blocked.";
   const inner = inlineCodeViolation(nested, rest.slice(1));
   if (inner) return `${name} exec: ${inner}`;
@@ -65,7 +67,7 @@ const INSTALL_SUBCOMMANDS = {
   cargo: ["install","add","update"],
   go: ["install","get"],
   deno: ["install","add","cache"],
-  dotnet: ["tool"],
+  dotnet: ["tool","add"],
   make: ["install"]
 };
 function installViolation(name, args) {
@@ -81,7 +83,7 @@ function installViolation(name, args) {
     sub = args[i]; break;
   }
   if (sub && subs.includes(sub.toLowerCase())) {
-    if (name === "dotnet" && !(args[1] === "install" || args.includes("install"))) return "";
+    if (name === "dotnet" && sub === "tool" && !args.some((a)=>["install","update","run"].includes(a.toLowerCase()))) return "";
     return `Install commands (${name} ${sub}) fetch and run remote code and are blocked in the code runner; install dependencies yourself, then run tests/builds here.`;
   }
   // yarn with no subcommand installs.
@@ -117,15 +119,16 @@ function inlineCodeViolation(name, args, options = {}) {
       }
       return "";
     case "python": case "python3": case "py": {
-      if (has("-c", "-") || bundledShort("c")) {
+      if (has("-c", "-") || bundledShort("c") || args.some((a)=>/^-[A-Za-z]*c.+/.test(a))) {
         return "Inline Python code (-c) is blocked; run a script file or pytest instead.";
       }
       // -m runs arbitrary stdlib modules: pip installs remote code,
       // http.server exposes files, zipfile -e extracts archives.
       // Only test runners are allowlisted.
-      const mAt = args.findIndex((arg) => arg === "-m" || /^-[A-Za-z]*m$/.test(arg));
+      const mAt = args.findIndex((arg) => arg === "-m" || /^-[A-Za-z]*m/.test(arg));
       if (mAt >= 0) {
-        const mod = String(args[mAt + 1] || "").toLowerCase();
+        const bundledMod = args[mAt].match(/^-[A-Za-z]*m(.+)$/);
+        const mod = String(bundledMod ? bundledMod[1] : (args[mAt + 1] || "")).toLowerCase();
         if (!["pytest", "unittest", ...(options.allowPythonModules || [])].includes(mod)) {
           return `Python module execution (-m ${mod || "?"}) is blocked except -m pytest / -m unittest; run a script file instead.`;
         }
@@ -136,7 +139,7 @@ function inlineCodeViolation(name, args, options = {}) {
       if (has("-r", "--run", "-a") || bundledShort("r")) return "Inline PHP code (-r) is blocked.";
       return "";
     case "ruby":
-      if (has("-e", "-S", "-r", "--require") || bundledShort("eSr")) return "Inline Ruby code / PATH search / require flags (-e/-S/-r) are blocked; run a script file in the workspace instead.";
+      if (has("-e", "-S", "-r", "--require") || bundledShort("eSr") || args.some((a)=>/^-[A-Za-z]*[eSr].+/.test(a) || a.startsWith("--require="))) return "Inline Ruby code / PATH search / require flags (-e/-S/-r) are blocked; run a script file in the workspace instead.";
       return "";
     case "pnpm": case "yarn": case "npm": case "bundle": case "bun":
     case "cargo": case "go": case "deno": case "dotnet": case "make": {
@@ -147,7 +150,9 @@ function inlineCodeViolation(name, args, options = {}) {
       if ((name === "pnpm" || name === "yarn") && args.some((arg) => arg === "dlx" || arg === "create")) {
         return `Fetching/running remote packages (${name} dlx/create) is blocked; use an installed project script.`;
       }
-      if (name === "npm" && ["exec", "x", "create", "init"].includes(args.find((a) => !a.startsWith("-")))) {
+      const firstSub = (() => { const VO=new Set(["--prefix","--filter","-w","--workspace","--dir","-C","--cwd","--registry"]);
+        for (let i=0;i<args.length;i++){ if(VO.has(args[i])){i++;continue;} if(args[i].includes("=")&&args[i].startsWith("-"))continue; if(!args[i].startsWith("-"))return args[i].toLowerCase(); } return ""; })();
+      if (name === "npm" && ["exec", "x", "create", "init"].includes(firstSub)) {
         return "Fetching/running remote packages (npm exec/create) is blocked; use an installed project script.";
       }
       const install = installViolation(name, args);
@@ -155,6 +160,14 @@ function inlineCodeViolation(name, args, options = {}) {
       if (["pnpm", "yarn", "bundle"].includes(name)) {
         const nested = nestedExecViolation(name, args);
         if (nested) return nested;
+        // yarn/pnpm <tool> … runs the tool directly (yarn node -e …).
+        if ((name === "yarn" || name === "pnpm") && firstSub &&
+            !["run","test","build","dev","start","lint","typecheck","check","exec"].includes(firstSub)) {
+          const at = args.findIndex((a)=>a.toLowerCase()===firstSub);
+          const inner = inlineCodeViolation(firstSub, args.slice(at+1));
+          if (inner) return `${name} ${firstSub}: ${inner}`;
+          if (SHELL_OR_REPL.has(firstSub)) return `${name} into a shell/REPL (${firstSub}) is blocked.`;
+        }
       }
       return "";
     }
@@ -179,7 +192,12 @@ function gitViolation(args) {
   if ((sub === "log" || sub === "show" || sub === "diff") && rest.some((arg) =>
       arg === "-p" || arg === "--patch" || arg.startsWith("--patch=") ||
       /^-[A-Za-z]*p[A-Za-z]*$/.test(arg) || arg === "-u" || arg === "--unified" ||
-      arg.startsWith("--unified="))) {
+      arg.startsWith("--unified=") || /^-[A-Za-z]*U\d*$/.test(arg) ||
+      arg === "--cc" || arg === "--combined" || arg.startsWith("--word-diff") ||
+      arg.startsWith("--color-words") || arg === "-W" || arg.startsWith("--function-context") ||
+      arg.startsWith("--format=") && /%[Bb]/.test(arg) || arg === "--format" ||
+      arg.startsWith("--pretty=") && /%[Bb]/.test(arg) || arg === "--pretty" ||
+      arg === "--raw" || arg === "--patch-with-raw" || arg === "--patch-with-stat")) {
     return "Git patch output (log/show/diff -p) is blocked: history can contain secrets. Use git log --oneline or git show REV:path for a non-secret file.";
   }
   if (sub === "diff" && !rest.some((arg) => ["--stat", "--name-only", "--name-status", "--check", "--summary"].includes(arg))) {
@@ -212,7 +230,8 @@ function gitViolation(args) {
         lower === "--work-tree" || lower.startsWith("--work-tree=") ||
         lower === "--namespace" || lower.startsWith("--namespace=") ||
         lower.startsWith("--output") || lower === "--ext-diff" ||
-        lower === "--textconv" || lower === "--no-index" ||
+        lower.startsWith("--textconv") || lower === "--no-index" ||
+        lower.startsWith("--ext-diff") || /^-[A-Za-z]*O/.test(arg) ||
         lower === "-o" || lower.startsWith("--open-files-in-pager") ||
         lower.startsWith("--super-prefix")) {
       return `Git option "${arg}" is blocked (config/fsmonitor/pager/path escape).`;
@@ -337,7 +356,7 @@ function validatePathArgs(parsed, cwd, workspaceRoots) {
     }
     if (VALUE_OPTS.has(arg)) { check(args[i + 1], arg); i++; continue; }
     const bundled = arg.match(/^-[Cfpo](.+)$/);
-    if (bundled && (bundled[1].includes("/") || bundled[1].includes("\\"))) { check(bundled[1], arg); continue; }
+    if (bundled) { check(bundled[1], arg); continue; }
     if (arg.startsWith("-")) continue;
     if (path.isAbsolute(arg) || /^[A-Za-z]:[\\/]/.test(arg) ||
         arg.split(/[\\/]/).includes("..")) check(arg, arg);
@@ -379,7 +398,15 @@ const DANGEROUS_ENV_EXACT = new Set([
   "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "AWS_PROFILE", "KUBECONFIG",
   "DOCKER_HOST", "PSMODULEPATH", "MAKEFLAGS", "MAKEFILES",
-  "RUSTFLAGS", "GOFLAGS", "GOPROXY", "MAVEN_OPTS", "GRADLE_OPTS"
+  "RUSTFLAGS", "GOFLAGS", "GOPROXY", "MAVEN_OPTS", "GRADLE_OPTS",
+  "BUNDLE_GEMFILE", "GEM_HOME", "GEM_PATH", "DOTNET_CLI_HOME", "NUGET_PACKAGES",
+  "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOMODCACHE", "GOCACHE", "MAVEN_CONFIG",
+  "GRADLE_USER_HOME", "YARN_CACHE_FOLDER", "COREPACK_HOME", "DENO_DIR",
+  "BUN_INSTALL", "PHP_INI_SCAN_DIR", "PHPRC", "OPENSSL_CONF", "SSL_CERT_FILE",
+  "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+  "GIT_TEMPLATE_DIR", "GIT_EXEC_PATH", "GIT_ASKPASS", "SSH_ASKPASS",
+  "EDITOR", "VISUAL", "LESSOPEN", "LESSCLOSE", "SYSTEMD_PAGER", "MANPAGER",
+  "UV_CACHE_DIR", "POETRY_HOME"
 ]);
 const SECRET_ENV_RE = /(token|secret|pass(word|wd|phrase)?|\bpwd\b|api[_-]?key|credential|private|auth|cookie|session|bearer|\bjwt\b|\bdsn\b|connection[_-]?string|access[_-]?key|_key$|key[_-]?id|signing|encryption|webhook|\bcert(ificate)?\b|ssh|gpg|pgp|vault|mnemonic|seed[_-]?phrase)/i;
 function cleanEnv(env, options = {}) {
@@ -389,7 +416,7 @@ function cleanEnv(env, options = {}) {
     if (allow.has(key)) { out[key] = value; continue; }
     const upper = key.toUpperCase();
     if (DANGEROUS_ENV_EXACT.has(upper)) continue;
-    if (/^(LD_|DYLD_|GIT_CONFIG|NPM_CONFIG_|PIP_)/.test(upper)) continue;
+    if (/^(LD_|DYLD_|GIT_CONFIG|NPM_CONFIG_|PIP_|BUNDLE_|GEM_|DOTNET_|NUGET_|CARGO_|RUSTUP_|GOFLAGS|GOPROXY|MAVEN_|GRADLE_|YARN_|COREPACK_|DENO_|BUN_|UV_|POETRY_|CONDA_|PYENV_)/.test(upper)) continue;
     // A parent test-runner context makes a child `node --test` skip its
     // files ("run() called recursively"); a fresh run must not inherit it.
     if (upper === "NODE_TEST_CONTEXT") continue;

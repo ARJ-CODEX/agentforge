@@ -7,7 +7,7 @@
 })(typeof self !== "undefined" ? self : globalThis, function () {
   const LIMITS = Object.freeze({
     agents: 100, providers: 50, conversations: 300, conversationFolders: 100, messagesPerConversation: 1000, attachmentsPerMessage: 10, attachmentBytes: 10485760, attachmentTextChars: 60000, attachmentImageChars: 1600000,
-    memories: 2000, documents: 500, tasks: 1000, workflows: 200, mcpServers: 50,
+    memories: 2000, documents: 500, tasks: 1000, workflows: 200, schedules: 200, mcpServers: 50,
     activity: 500, mediaJobs: 300, mediaAssets: 300, prompts: 2000, promptHistory: 200, text: 200000, name: 120, importBytes: 10 * 1024 * 1024, mediaBytes: 8 * 1024 * 1024,
     skills: 100, codeProjects: 30, codeFilesPerProject: 1000, codeFileChars: 524288, codeProjectChars: 4194304, codeOpenTabs: 30, codeCheckpoints: 20, codeSnippets: 500, codeLog: 200
   });
@@ -387,7 +387,7 @@
       id: cleanId(raw.id, "message", seen), role,
       content: str(raw.content, LIMITS.text),
       createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
-      status: ["complete", "error", "cancelled"].includes(raw.status) ? raw.status : "complete",
+      status: ["complete", "error", "cancelled", "streaming", "interrupted"].includes(raw.status) ? raw.status : "complete",
       attachments: (() => { const seenAttachments = new Set(); return arr(raw.attachments, LIMITS.attachmentsPerMessage).map((item) => normalizeAttachment(item, seenAttachments)).filter(Boolean); })()
     };
     const toolName = str(raw.name, 128).trim();
@@ -722,7 +722,8 @@
     return {
       id: cleanId(raw.id, "memory", seen), text,
       tags: arr(raw.tags, 20).map((t) => str(t, 60).trim()).filter(Boolean),
-      pinned: bool(raw.pinned), createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000)
+      pinned: bool(raw.pinned), createdAt: num(raw.createdAt, Date.now(), 0, 4102444800000),
+      updatedAt: num(raw.updatedAt, raw.createdAt || Date.now(), 0, 4102444800000)
     };
   }
   function normalizeDocument(raw, seen = new Set()) {
@@ -758,6 +759,91 @@
       steps, lastRunAt: num(raw.lastRunAt, 0, 0, 4102444800000),
       lastResult: str(raw.lastResult, LIMITS.text)
     };
+  }
+  const SCHEDULE_REPEATS = Object.freeze(["none", "daily", "weekly"]);
+  function normalizeSchedule(raw, seen = new Set(), agentIds = new Set()) {
+    if (!raw || typeof raw !== "object") return null;
+    const title = str(raw.title, 300).trim();
+    const runAt = num(raw.runAt, 0, 0, 4102444800000);
+    if (!title || !runAt) return null;
+    return {
+      id: cleanId(raw.id, "schedule", seen), title,
+      prompt: str(raw.prompt, 20000),
+      kind: raw.kind === "agent" ? "agent" : "reminder",
+      agentId: agentIds.has(raw.agentId) ? raw.agentId : "",
+      runAt: Math.round(runAt),
+      repeat: SCHEDULE_REPEATS.includes(raw.repeat) ? raw.repeat : "none",
+      enabled: raw.enabled !== false,
+      lastRunAt: Math.round(num(raw.lastRunAt, 0, 0, 4102444800000)),
+      lastStatus: ["", "done", "missed", "failed", "deferred"].includes(raw.lastStatus) ? raw.lastStatus : "",
+      missedOccurrences: Math.round(num(raw.missedOccurrences, 0, 0, 100000)),
+      createdAt: Math.round(num(raw.createdAt, Date.now(), 0, 4102444800000))
+    };
+  }
+  function scheduleIntervalMs(repeat) { return repeat === "daily" ? 86400000 : repeat === "weekly" ? 604800000 : 0; }
+  /* Calendar (wall-clock) addition, not fixed milliseconds: a daily 09:00
+     schedule stays at 09:00 local across DST transitions instead of
+     drifting to 08:00/10:00. A wall time inside a spring-forward gap is
+     normalized by Date to the first valid instant after the gap. */
+  function addScheduleSteps(runAt, repeat, steps) {
+    const date = new Date(runAt);
+    date.setDate(date.getDate() + steps * (repeat === "weekly" ? 7 : 1));
+    return date.getTime();
+  }
+  /* Occurrence index of the latest occurrence at or before `fromMs`
+     (0 = the stored runAt itself), or -1 when runAt is still future. */
+  function scheduleStepAt(schedule, fromMs) {
+    if (schedule.runAt > fromMs) return -1;
+    const interval = scheduleIntervalMs(schedule.repeat);
+    if (!interval) return 0;
+    let steps = Math.max(0, Math.floor((fromMs - schedule.runAt) / interval));
+    while (addScheduleSteps(schedule.runAt, schedule.repeat, steps + 1) <= fromMs) steps++;
+    while (steps > 0 && addScheduleSteps(schedule.runAt, schedule.repeat, steps) > fromMs) steps--;
+    return steps;
+  }
+  /* Next occurrence strictly after `fromMs`, or 0 when a one-time item is past. */
+  function nextScheduleRun(schedule, fromMs = Date.now()) {
+    if (!schedule || !schedule.enabled) return 0;
+    const from = num(fromMs, Date.now(), 0, 4102444800000);
+    if (schedule.runAt > from) return schedule.runAt;
+    if (!scheduleIntervalMs(schedule.repeat)) return 0;
+    return addScheduleSteps(schedule.runAt, schedule.repeat, scheduleStepAt(schedule, from) + 1);
+  }
+  function dueSchedules(schedules, nowMs = Date.now()) {
+    const now = num(nowMs, Date.now(), 0, 4102444800000);
+    return (Array.isArray(schedules) ? schedules : [])
+      .filter((item) => item && item.enabled && item.runAt <= now)
+      .sort((a, b) => a.runAt - b.runAt);
+  }
+  /* After firing at `nowMs`: one-time items disable; repeats jump to the next
+     future occurrence (missed occurrences are skipped, never burst-fired). */
+  function advanceSchedule(schedule, nowMs = Date.now(), status = "done") {
+    const now = Math.round(num(nowMs, Date.now(), 0, 4102444800000));
+    if (!schedule || typeof schedule !== "object") return schedule;
+    const interval = scheduleIntervalMs(schedule.repeat);
+    if (!interval) {
+      const missed = schedule.runAt < now - 120000;
+      return { ...schedule, enabled: false, lastRunAt: now,
+        missedOccurrences: missed && status === "done" ? 1 : Math.round(num(schedule.missedOccurrences, 0, 0, 100000)),
+        lastStatus: status === "done" && missed ? "missed" : status };
+    }
+    /* Manual early run of a repeat: record it, but do not consume the
+       upcoming occurrence (previously "Run now" at 08:00 silently skipped
+       that day's 09:00 firing). */
+    if (now < schedule.runAt) {
+      return { ...schedule, lastRunAt: now, lastStatus: status === "done" ? "done" : status };
+    }
+    /* Missed is judged against the most recent due occurrence, not the
+       stored (possibly long-past) runAt: firing exactly on today's
+       occurrence is "done" even when earlier occurrences were skipped
+       while the app was closed; those are counted separately instead of
+       overwriting a successful firing with "missed". */
+    const steps = scheduleStepAt(schedule, now);
+    const latestDue = addScheduleSteps(schedule.runAt, schedule.repeat, steps);
+    const missed = latestDue < now - 120000;
+    return { ...schedule, runAt: addScheduleSteps(schedule.runAt, schedule.repeat, steps + 1),
+      lastRunAt: now, missedOccurrences: steps,
+      lastStatus: status === "done" && missed ? "missed" : status };
   }
   function normalizeMcpServer(raw, seen = new Set()) {
     if (!raw || typeof raw !== "object") return null;
@@ -966,11 +1052,33 @@
   function normalizeCodeProject(raw, seen = new Set()) {
     if (!raw || typeof raw !== "object") return null;
     const fileSeen = new Set(); const paths = new Set(); let total = 0; const files = [];
+    /* Load must never silently delete files: every dropped or truncated
+       file is recorded in loadReport (attached only when non-empty) so the
+       UI can warn instead of the user discovering missing files later. */
+    const droppedFiles = []; const truncatedFiles = [];
+    let droppedFileCount = 0;
+    const noteDropped = (path, reason) => {
+      droppedFileCount++;
+      if (droppedFiles.length < 100) droppedFiles.push({ path: str(path, 400) || "(invalid path)", reason });
+    };
+    const rawFiles = Array.isArray(raw.files) ? raw.files : [];
+    if (rawFiles.length > 5000) noteDropped("(more files)", `${rawFiles.length - 5000} file(s) beyond the 5,000-file load scan were not loaded.`);
     for (const item of arr(raw.files, 5000)) {
+      const rawPath = item && typeof item === "object" ? str(item.path, 400) : "";
       const file = normalizeCodeFile(item, fileSeen);
-      if (!file || paths.has(file.path.toLowerCase())) continue;
-      const fileChars = file.content.length + file.draft.length;
-      if (total + fileChars > LIMITS.codeProjectChars || files.length >= LIMITS.codeFilesPerProject) continue;
+      if (!file) { noteDropped(rawPath, isSecretCodePath(rawPath) ? "Secret-like or unsupported path is not loaded into Code Studio." : "Invalid or unsupported text-file path."); continue; }
+      if (paths.has(file.path.toLowerCase())) { noteDropped(file.path, "Duplicate path (case-insensitive); only the first copy was loaded."); continue; }
+      /* content and an identical draft are one file, not two: counting
+         both halved the effective project limit and dropped files that
+         were actually within it. */
+      const fileChars = file.draft === file.content ? file.content.length
+        : file.content.length + file.draft.length;
+      if (files.length >= LIMITS.codeFilesPerProject) { noteDropped(file.path, `Project file limit (${LIMITS.codeFilesPerProject}) reached.`); continue; }
+      if (total + fileChars > LIMITS.codeProjectChars) { noteDropped(file.path, `Project size limit (${LIMITS.codeProjectChars.toLocaleString("en-US")} characters) reached.`); continue; }
+      if ((typeof item.content === "string" && item.content.length > LIMITS.codeFileChars) ||
+          (typeof item.draft === "string" && item.draft.length > LIMITS.codeFileChars)) {
+        if (truncatedFiles.length < 100) truncatedFiles.push(file.path);
+      }
       total += fileChars;
       paths.add(file.path.toLowerCase()); files.push(file);
     }
@@ -983,15 +1091,23 @@
       const cpSeen = new Set(); const cpPaths = new Set(); let cpTotal = 0; const cpFiles = [];
       for (const item of arr(cp.files, LIMITS.codeFilesPerProject)) {
         const file = normalizeCodeFile(item, cpSeen);
-        if (!file || cpPaths.has(file.path.toLowerCase())) continue;
-        if (cpTotal + file.content.length > LIMITS.codeProjectChars) continue;
+        if (!file || cpPaths.has(file.path.toLowerCase())) { noteDropped(item && str(item.path, 400), "Checkpoint file was invalid or a duplicate and was not loaded."); continue; }
+        if (cpTotal + file.content.length > LIMITS.codeProjectChars) { noteDropped(file.path, "Checkpoint size limit reached; checkpoint copy was not loaded."); continue; }
         cpTotal += file.content.length;
         cpPaths.add(file.path.toLowerCase()); cpFiles.push({ path: file.path, content: file.content });
       }
       return { id: cleanId(cp.id, "checkpoint", checkpointSeen), label: str(cp.label, 200, "Checkpoint") || "Checkpoint",
         createdAt: num(cp.createdAt, Date.now(), 0, 4102444800000), files: cpFiles };
     }).filter(Boolean);
+    const loadReport = droppedFileCount || truncatedFiles.length ? {
+      droppedFiles, droppedFileCount, truncatedFiles,
+      warnings: [
+        ...(droppedFileCount ? [`${droppedFileCount} file(s) were not loaded (see droppedFiles). Nothing was deleted from the original source; raise the project limits or split the project to load them.`] : []),
+        ...(truncatedFiles.length ? [`${truncatedFiles.length} file(s) exceeded the ${LIMITS.codeFileChars.toLocaleString("en-US")}-character per-file limit and were truncated on load.`] : [])
+      ]
+    } : null;
     return {
+      ...(loadReport ? { loadReport } : {}),
       id: cleanId(raw.id, "code-project", seen),
       name: str(raw.name, LIMITS.name, "Untitled project") || "Untitled project",
       description: str(raw.description, 1000),
@@ -1099,7 +1215,33 @@
     for (const file of clean.files) {
       if (options.fileId && file.id !== options.fileId) continue;
       let fileReplacements = 0;
-      const next = file.draft.replace(regex, (...args) => { fileReplacements++; return options.regex ? replacementText.replace(/\$(\d+)/g, (_m, n) => args[Number(n)] || "") : replacementText; });
+      const next = file.draft.replace(regex, (...args) => {
+        fileReplacements++;
+        if (!options.regex) return replacementText;
+        /* Standard $-substitution. The callback tail is
+           (offset, string[, groups]), so indexing args by group number
+           leaked the offset/whole string for $2/$3 when the pattern had
+           fewer groups; $$, $&, $`, $' and two-digit groups were also
+           mishandled. Unknown groups stay literal, as in String.replace. */
+        const match = args[0];
+        const groups = typeof args[args.length - 1] === "object" && args[args.length - 1] !== null ? args[args.length - 1] : null;
+        const tail = groups ? 3 : 2;
+        const captures = args.slice(1, args.length - tail);
+        const offset = args[args.length - tail];
+        const whole = args[args.length - tail + 1];
+        return replacementText.replace(/\$(\$|&|`|'|<([^>]+)>|(\d{1,2}))/g, (token, kind, name, digits) => {
+          if (kind === "$") return "$";
+          if (kind === "&") return match;
+          if (kind === "`") return whole.slice(0, offset);
+          if (kind === "'") return whole.slice(offset + match.length);
+          if (name !== undefined) return groups && name in groups ? String(groups[name] ?? "") : token;
+          const two = Number(digits);
+          if (digits.length === 2 && two >= 1 && two <= captures.length) return String(captures[two - 1] ?? "");
+          const one = Number(digits[0]);
+          if (one >= 1 && one <= captures.length) return String(captures[one - 1] ?? "") + digits.slice(1);
+          return token;
+        });
+      });
       if (next.length > LIMITS.codeFileChars) { skippedFiles++; continue; }
       file.draft = next; replacements += fileReplacements;
     }
@@ -1134,10 +1276,419 @@
   }
   function extractCodeProposal(text) {
     const source = str(text, LIMITS.text);
-    const fences = [...source.matchAll(/```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g)];
-    if (!fences.length) return null;
-    const largest = fences.sort((a,b) => b[2].length - a[2].length)[0];
-    return { language: largest[1] || "text", content: largest[2].replace(/\n$/, "").slice(0, LIMITS.codeFileChars) };
+    /* CRLF replies previously matched nothing (the pattern demanded a
+       bare LF after the language), and a longer fence must not be closed
+       by a shorter fence inside the content. */
+    const lines = source.split(/\r\n|\r|\n/);
+    const blocks = [];
+    for (let i = 0; i < lines.length; i++) {
+      const open = /^ {0,3}(`{3,}|~{3,})([^\s`~]*)\s*$/.exec(lines[i]);
+      if (!open) continue;
+      const marker = open[1][0]; const body = []; let closed = false;
+      for (i++; i < lines.length; i++) {
+        const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[i]);
+        if (close && close[1][0] === marker && close[1].length >= open[1].length) { closed = true; break; }
+        body.push(lines[i]);
+      }
+      if (closed) blocks.push({ language: open[2] || "text", content: body.join("\n") });
+    }
+    if (!blocks.length) return null;
+    const largest = blocks.sort((a, b) => b.content.length - a.content.length)[0];
+    return { language: largest.language, content: largest.content.slice(0, LIMITS.codeFileChars) };
+  }
+  /* ---- Coding agent reliability (1.2.1) ----
+     Multi-file proposals, ranked context, static problems, test-output
+     parsing, plan extraction, checkpoint diffs, run estimates, companion
+     backoff, and shortcut resolution. All pure and bounded. */
+  function bracketProblem(path, content) {
+    const language = codeLanguage(path);
+    if (!["javascript","typescript","java","kotlin","c","cpp","csharp","go","rust","php","swift","css","scss"].includes(language)) return null;
+    const text = String(content || "").slice(0, LIMITS.codeFileChars);
+    const stack = []; const pairs = { ")": "(", "]": "[", "}": "{" };
+    let line = 1, i = 0;
+    while (i < text.length) {
+      const ch = text[i], next = text[i + 1] || "";
+      if (ch === "\n") { line++; i++; continue; }
+      if (ch === "/" && next === "/") { while (i < text.length && text[i] !== "\n") i++; continue; }
+      if (ch === "/" && next === "*") { i += 2; while (i < text.length && !(text[i] === "*" && text[i+1] === "/")) { if (text[i] === "\n") line++; i++; } i += 2; continue; }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        const quote = ch; i++;
+        while (i < text.length && text[i] !== quote) {
+          if (text[i] === "\\") i++;
+          else if (text[i] === "\n") { line++; if (quote !== "`") break; }
+          i++;
+        }
+        i++; continue;
+      }
+      if ("([{".includes(ch)) stack.push({ ch, line });
+      else if (")]}".includes(ch)) {
+        const top = stack.pop();
+        if (!top || top.ch !== pairs[ch]) return { line, message: `Unmatched closing "${ch}".` };
+      }
+      i++;
+    }
+    if (stack.length) return { line: stack[stack.length - 1].line, message: `Unclosed "${stack[stack.length - 1].ch}" opened on this line.` };
+    return null;
+  }
+  function jsonProblem(content) {
+    try { JSON.parse(String(content || "")); return null; }
+    catch (error) {
+      const match = /position (\d+)/i.exec(error.message || "");
+      let line = 1;
+      if (match) line = String(content || "").slice(0, Number(match[1])).split("\n").length;
+      return { line, message: `Invalid JSON: ${str(error.message, 200)}` };
+    }
+  }
+  function codeProblems(project) {
+    const clean = normalizeCodeProject(project); if (!clean) return [];
+    const problems = [];
+    const push = (severity, path, line, message, kind) => { if (problems.length < 200) problems.push({ severity, path, line: line || 0, message: str(message, 300), kind }); };
+    let hasTests = false;
+    for (const file of clean.files) {
+      if (/(^|\/)(tests?|__tests__|spec)\//i.test(file.path) || /\.(test|spec)\.[a-z]+$/i.test(file.path) || /^test_.*\.py$/i.test(file.path.split("/").pop())) hasTests = true;
+      if (isSecretCodePath(file.path)) { push("warning", file.path, 0, "Secret-like file: excluded from AI context and exports.", "secret-path"); continue; }
+      if (!file.draft.trim()) push("warning", file.path, 0, "File is empty.", "empty");
+      if (file.language === "json" && file.draft.trim()) { const p = jsonProblem(file.draft); if (p) push("error", file.path, p.line, p.message, "json"); }
+      const bracket = bracketProblem(file.path, file.draft);
+      if (bracket) push("error", file.path, bracket.line, bracket.message, "brackets");
+      if (redactCodeSecrets(file.draft) !== file.draft) push("warning", file.path, 0, "Contains secret-like text; it is redacted before AI context or export. Move real secrets out of the project.", "secret-content");
+      const lines = file.draft.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].length > 600) { push("info", file.path, i + 1, `Very long line (${lines[i].length} chars); review for generated or minified content.`, "long-line"); break; }
+      }
+      if (/\b(TODO|FIXME|XXX)\b/.test(file.draft)) push("info", file.path, 0, "Contains TODO/FIXME markers.", "todo");
+    }
+    const pkg = clean.files.find((f) => f.path === "package.json");
+    if (pkg) {
+      try { const scripts = JSON.parse(pkg.draft).scripts || {}; if (!scripts.test) push("info", "package.json", 0, "No test script declared; add one so verification is one command.", "no-test-script"); }
+      catch { /* JSON error already reported. */ }
+    }
+    if (clean.files.length > 1 && !hasTests) push("info", "", 0, "No test files detected. Generate tests before large refactors.", "no-tests");
+    const rank = { error: 0, warning: 1, info: 2 };
+    return problems.sort((a, b) => rank[a.severity] - rank[b.severity] || a.path.localeCompare(b.path) || a.line - b.line);
+  }
+  function proposalPathFromLine(line) {
+    const text = String(line || "").trim().replace(/^#{1,6}\s+/, "").replace(/^\*\*(.+)\*\*$/, "$1").replace(/^`([^`]+)`$/, "$1");
+    const labeled = /^(?:file|path)\s*:\s*`?([^`\s]+)`?\s*$/i.exec(text);
+    const candidate = labeled ? labeled[1] : (/^[A-Za-z0-9_@][\w@./-]*\.[A-Za-z0-9]{1,12}$/.test(text) && text.includes("/") ? text : "");
+    return candidate ? normalizeCodePath(candidate) : "";
+  }
+  function parseCodeProposals(text, options = {}) {
+    const source = str(text, LIMITS.text);
+    const lines = source.split(/\r\n|\r|\n/);
+    const eol = source.includes("\r\n") ? "\r\n" : "\n";
+    const files = []; const rejected = []; const seen = new Set();
+    /* Existing paths (options.existingPaths or options.project) let a
+       proposal that differs only by case target the real file instead of
+       creating a case-duplicate that normalize later deletes. */
+    const existingByLower = new Map();
+    const existingList = Array.isArray(options.existingPaths) ? options.existingPaths
+      : options.project && Array.isArray(options.project.files) ? options.project.files.map((f) => f && f.path) : [];
+    for (const item of existingList.slice(0, 5000)) {
+      const normalized = normalizeCodePath(item);
+      if (normalized) existingByLower.set(normalized.toLowerCase(), normalized);
+    }
+    const canonical = (path) => existingByLower.get(String(path || "").toLowerCase()) || path;
+    let pendingPath = ""; let pendingAge = 0; let truncatedFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      const fence = /^ {0,3}(`{3,}|~{3,})([^\s`~]*)\s*(.*)$/.exec(lines[i]);
+      if (!fence) {
+        const p = proposalPathFromLine(lines[i]);
+        if (p) { pendingPath = p; pendingAge = 0; }
+        else if (pendingPath) {
+          /* A label only binds to a fence that follows it closely. It used
+             to survive arbitrary prose/headings and then mislabel an
+             unrelated example block much later in the reply. */
+          pendingAge++;
+          if (pendingAge > 2 || /^#{1,6}\s/.test(lines[i].trim())) pendingPath = "";
+        }
+        continue;
+      }
+      const info = `${fence[2]} ${fence[3]}`.trim();
+      const infoPathMatch = /(?:path|file)\s*=\s*"?([^\s"]+)"?/i.exec(info)
+        || /^([A-Za-z0-9_@][\w@./-]*\.[A-Za-z0-9]{1,12})$/.exec(fence[2])
+        || /^[A-Za-z0-9_-]+\s+([A-Za-z0-9_@][\w@./-]*\.[A-Za-z0-9]{1,12})$/.exec(info);
+      const body = []; let closed = false; i++;
+      for (; i < lines.length; i++) {
+        const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[i]);
+        if (close && close[1][0] === fence[1][0] && close[1].length >= fence[1].length) { closed = true; break; }
+        body.push(lines[i]);
+      }
+      const rawPath = normalizeCodePath(infoPathMatch ? infoPathMatch[1] : pendingPath);
+      const path = rawPath ? canonical(rawPath) : "";
+      pendingPath = ""; pendingAge = 0;
+      if (!closed) { truncatedFence = true; rejected.push({ path: path || "(unlabeled)", reason: "Code block was truncated (no closing fence); partial files are never applied." }); break; }
+      const content = body.join(eol);
+      if (!path) { files.push({ path: "", language: fence[2] || "text", content: content.slice(0, LIMITS.codeFileChars), unlabeled: true }); continue; }
+      if (isSecretCodePath(path)) { rejected.push({ path, reason: "Secret-like path is never written by AI proposals." }); continue; }
+      if (!isCodeTextPath(path)) { rejected.push({ path, reason: "Unsupported file type for Code Studio." }); continue; }
+      if (seen.has(path.toLowerCase())) { rejected.push({ path, reason: "Duplicate path in the same proposal; only the first copy is kept." }); continue; }
+      if (!content.trim()) { rejected.push({ path, reason: "Empty file content." }); continue; }
+      if (content.length > LIMITS.codeFileChars) { rejected.push({ path, reason: "File exceeds the Code Studio size limit." }); continue; }
+      seen.add(path.toLowerCase());
+      files.push({ path, language: codeLanguage(path), content,
+        ...(rawPath !== path ? { proposedPath: rawPath } : {}) });
+      if (files.length >= 30) { rejected.push({ path: "(more files)", reason: "Proposal capped at 30 files per review." }); break; }
+    }
+    const unlabeled = files.filter((f) => f.unlabeled);
+    const labeled = files.filter((f) => !f.unlabeled);
+    if (unlabeled.length && !labeled.length && unlabeled.length === 1) {
+      const fallback = canonical(normalizeCodePath(options.defaultPath || ""));
+      if (fallback && !isSecretCodePath(fallback) && isCodeTextPath(fallback)) {
+        return { files: [{ path: fallback, language: codeLanguage(fallback), content: unlabeled[0].content }], rejected, truncatedFence };
+      }
+      rejected.push({ path: "(unlabeled)", reason: "Code block has no file path and no default target." });
+      return { files: [], rejected, truncatedFence };
+    }
+    for (const item of unlabeled) rejected.push({ path: "(unlabeled)", reason: "Unlabeled code block in a multi-file reply is ambiguous and was skipped." });
+    return { files: labeled, rejected, truncatedFence };
+  }
+  function validateCodeProposal(project, proposalFiles) {
+    const clean = normalizeCodeProject(project);
+    const seenPaths = new Set();
+    return arr(proposalFiles, 30).map((item) => {
+      const proposedPath = normalizeCodePath(item && item.path);
+      const existingEarly = clean && proposedPath
+        ? clean.files.find((f) => f.path.toLowerCase() === proposedPath.toLowerCase()) : null;
+      /* Report the existing file's exact-case path as the target: applying
+         the proposed case would create a duplicate file that a later
+         normalize silently deletes. */
+      const path = existingEarly ? existingEarly.path : proposedPath;
+      const content = str(item && item.content, LIMITS.codeFileChars);
+      const existing = clean ? clean.files.find((f) => f.path.toLowerCase() === path.toLowerCase()) : null;
+      const base = existing ? existing.draft : "";
+      const diff = diffLines(base, content);
+      const warnings = []; const errors = [];
+      if (!path || isSecretCodePath(path) || !isCodeTextPath(path)) errors.push("Unsafe or unsupported path.");
+      if (proposedPath && path !== proposedPath) warnings.push(`Path case differs from the existing file; this targets ${path}.`);
+      if (path && seenPaths.has(path.toLowerCase())) errors.push("Duplicate path in the same proposal.");
+      if (path) seenPaths.add(path.toLowerCase());
+      if (!content.trim()) errors.push("Empty content.");
+      if (content === base) warnings.push("Identical to the current draft; applying changes nothing.");
+      if (base.length > 2000 && content.length < base.length * 0.5) warnings.push(`New content is ${Math.round((1 - content.length / base.length) * 100)}% smaller than the current file. Check for a truncated or placeholder reply before applying.`);
+      if (/(\.\.\.\s*(existing|rest of|unchanged|previous)|rest of (the )?(code|file)|existing code (here|unchanged)|TODO:?\s*implement|placeholder)/i.test(content)) warnings.push("Contains placeholder or elision text; the model may not have returned the complete file.");
+      if (redactCodeSecrets(content) !== content) warnings.push("Contains secret-like text. Do not apply real secrets into the project.");
+      if (codeLanguage(path) === "json" && content.trim()) { const p = jsonProblem(content); if (p) errors.push(p.message); }
+      const bracket = bracketProblem(path, content);
+      if (bracket) warnings.push(`Possible syntax problem at line ${bracket.line}: ${bracket.message}`);
+      return { path, proposedPath, exists: Boolean(existing), additions: diff.additions, removals: diff.removals, warnings, errors };
+    });
+  }
+  function diffHunks(rows, context = 3) {
+    const list = Array.isArray(rows) ? rows : [];
+    const keep = new Set();
+    list.forEach((row, index) => {
+      if (row.type !== "same") for (let k = Math.max(0, index - context); k <= Math.min(list.length - 1, index + context); k++) keep.add(k);
+    });
+    if (!keep.size) return list.length ? [{ hiddenBefore: 0, rows: list.slice(0, context * 2 + 1) }] : [];
+    const hunks = []; let current = null; let hidden = 0;
+    list.forEach((row, index) => {
+      if (keep.has(index)) {
+        if (!current) { current = { hiddenBefore: hidden, rows: [] }; hunks.push(current); hidden = 0; }
+        current.rows.push(row);
+      } else { current = null; hidden++; }
+    });
+    return hunks;
+  }
+  function rankCodeContextFiles(project, activeFileId, query = "") {
+    const clean = normalizeCodeProject(project); if (!clean) return [];
+    const active = clean.files.find((f) => f.id === activeFileId) || clean.files[0];
+    const q = String(query || "").toLowerCase();
+    const activeStem = active ? active.path.split("/").pop().replace(/\.[^.]+$/, "").toLowerCase() : "";
+    const referrers = clean.files.filter((f) => f.id === (active && active.id) || clean.openFileIds.includes(f.id));
+    return clean.files.filter((f) => !isSecretCodePath(f.path)).map((file) => {
+      let score = 0; const reasons = [];
+      const base = file.path.split("/").pop().toLowerCase();
+      const stem = base.replace(/\.[^.]+$/, "");
+      if (active && file.id === active.id) { score += 100; reasons.push("active file"); }
+      if (clean.openFileIds.includes(file.id)) { score += 40; reasons.push("open tab"); }
+      if (file.draft !== file.content) { score += 25; reasons.push("unsaved draft"); }
+      if (q && (q.includes(file.path.toLowerCase()) || q.includes(base))) { score += 60; reasons.push("named in task"); }
+      else if (q && stem.length > 2 && q.includes(stem)) { score += 20; reasons.push("task keyword"); }
+      if (active && file.id !== active.id && referrers.some((r) => {
+        const text = r.draft.toLowerCase();
+        return text.includes(file.path.toLowerCase()) || text.includes(`/${stem}`) || text.includes(`"${stem}"`) || text.includes(`'${stem}'`) || text.includes(`./${stem}`) || text.includes(`../${stem}`);
+      })) { score += 35; reasons.push("referenced by active/open files"); }
+      if (activeStem && stem !== activeStem && stem.includes(activeStem) && /(test|spec)/.test(file.path.toLowerCase())) { score += 30; reasons.push("test counterpart"); }
+      if (["package.json","cargo.toml","go.mod","pyproject.toml","readme.md"].includes(base)) { score += 10; reasons.push("project config"); }
+      return { file, score, reasons };
+    }).sort((a, b) => b.score - a.score || a.file.path.localeCompare(b.file.path));
+  }
+  function exactCodeEdit(content, oldText, newText, options = {}) {
+    const source = String(content ?? "");
+    const find = String(oldText ?? "");
+    const replacement = String(newText ?? "");
+    if (!find) throw new Error("Exact edit needs a non-empty oldText copied exactly from the file.");
+    if (find.length > LIMITS.codeFileChars || replacement.length > LIMITS.codeFileChars) {
+      throw new Error("Exact edit text exceeds the Code Studio size limit.");
+    }
+    let count = 0; let index = source.indexOf(find);
+    while (index !== -1) { count++; index = source.indexOf(find, index + find.length); }
+    if (count === 0) throw new Error("oldText was not found exactly. Read the file again and copy the current text, including whitespace.");
+    if (count > 1 && !options.replaceAll) {
+      throw new Error(`oldText matches ${count} places. Add surrounding context to make it unique, or set replaceAll.`);
+    }
+    const next = options.replaceAll ? source.split(find).join(replacement)
+      : source.slice(0, source.indexOf(find)) + replacement + source.slice(source.indexOf(find) + find.length);
+    if (next.length > LIMITS.codeFileChars) throw new Error("Edited file would exceed the Code Studio size limit.");
+    return { content: next, replacements: options.replaceAll ? count : 1 };
+  }
+  function parseCodingPlan(text) {
+    const steps = [];
+    let inFence = null;
+    let expectedNumber = null;
+    for (const rawLine of String(text || "").split(/\r\n|\r|\n/)) {
+      const fence = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
+      if (fence) {
+        if (!inFence) inFence = fence[1];
+        else if (fence[1][0] === inFence[0] && fence[1].length >= inFence.length) inFence = null;
+        continue;
+      }
+      /* List items inside code blocks are code, not plan steps. */
+      if (inFence) continue;
+      const match = /^\s*(?:(\d{1,2})[.)]|[-*\u2022])\s+(?:\[([ xX])\]\s*)?(.+)$/.exec(rawLine);
+      if (!match) continue;
+      if (match[1] !== undefined) {
+        const number = Number(match[1]);
+        /* A numbered plan runs 1, 2, 3...; a lone "2024. ..." or a jump
+           is prose, not a step. A restart at 1 begins a new list. */
+        if (expectedNumber === null && number !== 1 && steps.length) continue;
+        if (expectedNumber !== null && number !== expectedNumber && number !== 1) continue;
+        expectedNumber = number + 1;
+      }
+      const title = match[3].replace(/\*\*/g, "").replace(/`/g, "").trim().slice(0, 300);
+      if (title.length < 3) continue;
+      if (/^(plan|steps?|summary|notes?)\s*:?$/i.test(title)) continue;
+      steps.push({ title, done: match[2] !== undefined && /[xX]/.test(match[2]) });
+      if (steps.length >= 30) break;
+    }
+    return steps;
+  }
+  function parseTestOutput(text, project = null) {
+    const source = str(text, 200000);
+    const clean = project ? normalizeCodeProject(project) : null;
+    const failures = []; const seen = new Set();
+    const resolvePath = (raw) => {
+      const normalized = normalizeCodePath(String(raw || "").replace(/^\.\//, ""));
+      if (!clean || !normalized) return normalized;
+      const hit = clean.files.find((f) => f.path.toLowerCase() === normalized.toLowerCase())
+        || clean.files.find((f) => normalized.toLowerCase().endsWith("/" + f.path.toLowerCase()))
+        || clean.files.find((f) => f.path.toLowerCase().endsWith("/" + normalized.toLowerCase()));
+      return hit ? hit.path : normalized;
+    };
+    const push = (path, line, message) => {
+      const key = `${path}:${line}:${message}`.slice(0, 300);
+      if (seen.has(key) || failures.length >= 100) return;
+      seen.add(key);
+      failures.push({ path: resolvePath(path), line: Number(line) || 0, message: str(message, 300) });
+    };
+    for (const rawLine of source.split(/\r\n|\r|\n/)) {
+      const line = rawLine.replace(/\x1b\[[0-9;]*m/g, "").trim();
+      if (!line) continue;
+      let match = /^FAILED\s+(\S+?)(?:::(\S+))?(?:\s+-\s+(.+))?$/.exec(line);
+      if (match && /[./]/.test(match[1])) { push(match[1], 0, `Failed test ${match[2] || ""} ${match[3] || ""}`.trim()); continue; }
+      match = /^(?:\u2716|\u00d7|not ok \d+ -?)\s*(.+)$/.exec(line);
+      if (match && !/^failing tests?:?$/i.test(match[1].trim())) { push("", 0, `Failing test: ${match[1]}`); continue; }
+      match = /([A-Za-z0-9_@./-]+\.[A-Za-z0-9]{1,12})[:(](\d+)(?:[:,](\d+))?\)?\s*[-:]?\s*(.*)$/.exec(line);
+      if (match) {
+        /* The error signal must be in the message after the location (or
+           the line must start with it). Merely mentioning "error" anywhere
+           flagged source lines like "const errorHandler = 1" and prose
+           like "no errors in src/a.js:10" as failures. */
+        const message = match[4] || "";
+        const signal = /(^|\b)(error|fail(ed|ure)?|assert(ion)?(error)?|exception|expected|undefined|not defined|cannot|typeerror|referenceerror|syntaxerror|panic|fatal)\b/i;
+        const negated = /\b(no|0|zero|without)\s+(errors?|failures?)\b/i.test(line);
+        if (!negated && (signal.test(message) || /^(error|fail|fatal|panic)\s*:/i.test(line))) {
+          push(match[1], match[2], message || line);
+        }
+      }
+    }
+    /* Summary counts: take the last summary in the output, and recognize
+       mocha-style "10 passing / 2 failing" and "passing: 10" too; the old
+       patterns missed those and then reported clean from the word "pass"
+       inside "passing". */
+    const lastCount = (patterns) => {
+      let value = null;
+      for (const pattern of patterns) {
+        for (const m of source.matchAll(pattern)) value = Number(m[1]);
+      }
+      return value;
+    };
+    const passed = lastCount([/(\d+)\s+passed\b/gi, /(\d+)\s+passing\b/gi,
+      /\bpassing\s*:\s*(\d+)/gi, /(?:\u2139\s*)?\bpass\s+(\d+)\b/gi]);
+    const failed = lastCount([/(\d+)\s+failed\b/gi, /(\d+)\s+failing\b/gi,
+      /\bfailing\s*:\s*(\d+)/gi, /(?:\u2139\s*)?\bfail\s+(\d+)\b/gi]);
+    const explicitClean = (passed !== null && passed > 0) || /\b(all tests? passed|tests? (passed|successful)|build (succeeded|successful)|0 failures?)\b/i.test(source);
+    return { failures, passed, failed,
+      clean: failures.length === 0 && (failed === 0 || (failed === null && explicitClean)) && explicitClean };
+  }
+  function checkpointDiff(project, checkpoint) {
+    const clean = normalizeCodeProject(project); if (!clean || !checkpoint || !Array.isArray(checkpoint.files)) return { changed: [], added: [], removed: [], unchanged: 0 };
+    const current = new Map(clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => [f.path.toLowerCase(), f]));
+    const saved = new Map(checkpoint.files.map((f) => [String(f.path).toLowerCase(), f]));
+    const changed = [], added = [], removed = []; let unchanged = 0;
+    for (const [key, file] of saved) {
+      const now = current.get(key);
+      if (!now) removed.push(file.path);
+      else if (now.draft !== file.content) { const d = diffLines(file.content, now.draft); changed.push({ path: file.path, additions: d.additions, removals: d.removals }); }
+      else unchanged++;
+    }
+    for (const [key, file] of current) if (!saved.has(key)) added.push(file.path);
+    return { changed, added, removed, unchanged };
+  }
+  function runEstimate(options = {}) {
+    const intensity = WORK_INTENSITIES[normalizeIntensity(options.intensity)];
+    const provider = options.provider || {};
+    const promptTokens = estimateTokens(options.prompt || "");
+    const historyTokens = Math.max(0, Math.round(Number(options.historyTokens) || 0));
+    const attachmentTokens = Math.max(0, Math.round(Number(options.attachmentTokens) || 0));
+    const inputTokens = promptTokens + historyTokens + attachmentTokens;
+    const maxOutputTokens = Math.min(provider.maxOutputTokens || provider.maxTokens || intensity.maxTokensCap, intensity.maxTokensCap);
+    const contextTokens = provider.contextTokens || 128000;
+    const reasoningLevel = normalizeReasoningLevel(options.reasoningLevel);
+    return { intensity: intensity.id, label: intensity.label, promptTokens, historyTokens, attachmentTokens,
+      inputTokens, maxOutputTokens, contextTokens, toolRounds: intensity.toolRounds, timeoutMs: intensity.timeoutMs,
+      verification: intensity.verification, reasoningLevel,
+      costWarning: intensity.costWarning || (reasoningLevel === "max" ? "Max reasoning is the slowest and most expensive setting." : ""),
+      overContext: inputTokens > contextTokens, nearContext: inputTokens > contextTokens * 0.8 };
+  }
+  function companionPollDelay(failures = 0) {
+    const n = Math.max(0, Math.min(10, Math.floor(Number(failures) || 0)));
+    return Math.min(60000, 5000 * (2 ** n));
+  }
+  const KEYBOARD_SHORTCUTS = Object.freeze([
+    { id: "new-chat", keys: "Ctrl/Cmd+Shift+O", label: "New chat" },
+    { id: "focus-search", keys: "Ctrl/Cmd+K", label: "Focus chat search" },
+    { id: "settings", keys: "Ctrl/Cmd+,", label: "Open Settings" },
+    { id: "shortcuts-help", keys: "Ctrl/Cmd+? or ?", label: "Keyboard shortcuts and guide" },
+    { id: "go-chat", keys: "Alt+1", label: "Go to Chat" },
+    { id: "go-code", keys: "Alt+2", label: "Go to Code Studio" },
+    { id: "go-companion", keys: "Alt+3", label: "Go to Companion" },
+    { id: "code-save", keys: "Ctrl/Cmd+S", label: "Save all code files (Code Studio)" },
+    { id: "code-quick-open", keys: "Ctrl/Cmd+P", label: "Quick open file (Code Studio)" },
+    { id: "code-tools", keys: "Ctrl/Cmd+`", label: "Code Studio tools panel" },
+    { id: "code-comment", keys: "Ctrl/Cmd+/", label: "Toggle line comment (editor)" },
+    { id: "code-duplicate", keys: "Ctrl/Cmd+D", label: "Duplicate line (editor)" },
+    { id: "code-move-line", keys: "Alt+Arrow Up/Down", label: "Move line (editor)" },
+    { id: "send", keys: "Enter", label: "Send message (composer)" },
+    { id: "newline", keys: "Shift+Enter", label: "New line (composer)" },
+    { id: "escape", keys: "Escape", label: "Close dialog, drawer, or blur editor" }
+  ]);
+  function resolveShortcut(event, context = {}) {
+    if (!event || context.modalOpen) return null;
+    const key = String(event.key || "");
+    const lower = key.toLowerCase();
+    const mod = Boolean(event.ctrlKey || event.metaKey);
+    if (mod && event.shiftKey && lower === "o") return "new-chat";
+    if (mod && !event.altKey && lower === "k") return "focus-search";
+    if (mod && key === ",") return "settings";
+    if (mod && (key === "?" || (event.shiftKey && key === "/"))) return "shortcuts-help";
+    if (context.typing) return null;
+    if (key === "?" && !mod && !event.altKey) return "shortcuts-help";
+    if (event.altKey && !mod && key === "1") return "go-chat";
+    if (event.altKey && !mod && key === "2") return "go-code";
+    if (event.altKey && !mod && key === "3") return "go-companion";
+    return null;
   }
   function redactCodeSecrets(text) {
     const keyName = "[\\w-]{0,40}(?:api[_ -]?key|apikey|access[_-]?token|accesstoken|auth[_-]?token|refresh[_-]?token|client[_-]?secret|clientsecret|private[_-]?key|password|passwd|pwd|secret|credential|token)[\\w-]{0,40}";
@@ -1158,16 +1709,45 @@
       .replace(new RegExp(`(["']?${keyName}["']?\\s*[:=]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')`, "gi"), "$1\"[redacted-secret]\"")
       .replace(new RegExp(`(["']?${keyName}["']?\\s*[:=]\\s*)[^\\s"',;}\\]]{6,}`, "gi"), "$1[redacted-secret]");
   }
-  function codeContext(project, activeFileId, mode = "active", maxChars = 60000) {
+  function codeContext(project, activeFileId, mode = "active", maxChars = 60000, query = "") {
     const clean = normalizeCodeProject(project); if (!clean) return "";
+    const ranked = rankCodeContextFiles(clean, activeFileId, query);
     const active = clean.files.find((f) => f.id === activeFileId) || clean.files[0];
-    let files = mode === "project" ? clean.files : mode === "open" ? clean.files.filter((f) => clean.openFileIds.includes(f.id)) : active ? [active] : [];
-    files = files.filter((f) => !isSecretCodePath(f.path));
-    let output = `Project: ${clean.name}\nFiles:\n${clean.files.map((f) => `- ${f.path}${isSecretCodePath(f.path) ? " (secret file excluded)" : ""}`).join("\n")}\n`;
-    for (const file of files) {
-      const chunk = `\n--- ${file.path} (${file.language}) ---\n${redactCodeSecrets(file.draft)}\n`;
-      if (output.length + chunk.length > maxChars) { output += `\n--- ${file.path} truncated for context limit ---\n${redactCodeSecrets(file.draft).slice(0, Math.max(0, maxChars - output.length))}`; break; }
-      output += chunk;
+    let chosen;
+    if (mode === "project") chosen = ranked;
+    else if (mode === "open") chosen = ranked.filter((item) => clean.openFileIds.includes(item.file.id) || (active && item.file.id === active.id));
+    else chosen = ranked.filter((item, index) => (active && item.file.id === active.id) || (index < 6 && item.score >= 30));
+    if (!chosen.length && active && !isSecretCodePath(active.path)) chosen = [{ file: active, score: 100, reasons: ["active file"] }];
+    let output = `Project: ${clean.name}\nFiles (secret files excluded from content):\n${clean.files.map((f) => `- ${f.path}${isSecretCodePath(f.path) ? " (secret file excluded)" : ""}`).join("\n")}\n`;
+    const included = [];
+    /* Anti-starvation: one huge file must not eat the whole budget.
+       Cap each file's share and reserve room for outline/omitted
+       notes for the files beyond the cap. */
+    const perFileCap = chosen.length > 1
+      ? Math.max(3000, Math.floor((maxChars - output.length) / Math.min(chosen.length, 6)))
+      : maxChars;
+    const noteReserve = chosen.length > 1 ? Math.min(4000, Math.max(600, chosen.length * 160)) : 0;
+    for (const item of chosen) {
+      const file = item.file;
+      const header = `\n--- ${file.path} (${file.language}; included: ${item.reasons.join(", ") || "project context"}) ---\n`;
+      const body = redactCodeSecrets(file.draft);
+      if (body.length <= perFileCap && output.length + header.length + body.length + 1 + noteReserve <= maxChars) { output += header + body + "\n"; included.push(file.path); continue; }
+      const room = Math.min(perFileCap, maxChars - output.length - header.length - 120 - noteReserve);
+      if (room > 800) {
+        const head = Math.floor(room * 0.7), tail = room - head;
+        output += header + body.slice(0, head) + `\n... [${file.path} truncated in the middle for the context limit; ask for this file directly if the missing part matters] ...\n` + body.slice(-tail) + "\n";
+        included.push(file.path + " (truncated)");
+      } else {
+        const outline = codeOutline(file.path, file.draft).slice(0, 40).map((s) => `${s.name} (line ${s.line})`).join(", ");
+        const note = `\n--- ${file.path} outline only (context limit) ---\n${outline || "No symbols detected."}\n`;
+        if (output.length + note.length <= maxChars) { output += note; included.push(file.path + " (outline)"); }
+      }
+      if (output.length >= maxChars - 200) break;
+    }
+    const skipped = ranked.filter((item) => !included.some((p) => p.startsWith(item.file.path))).map((item) => item.file.path);
+    if (skipped.length) {
+      const note = `\nNot included in full (request by path if needed): ${skipped.slice(0, 60).join(", ")}${skipped.length > 60 ? ` and ${skipped.length - 60} more` : ""}\n`;
+      if (output.length + note.length <= maxChars) output += note;
     }
     return output.slice(0, maxChars);
   }
@@ -1201,7 +1781,7 @@
     if (paths.has("package.json")) {
       let scripts = {};
       try { scripts = JSON.parse(clean.files.find((f) => f.path === "package.json").draft).scripts || {}; } catch { /* Invalid package file is reported by editor. */ }
-      add("Install dependencies", "npm install", "Install declared Node.js dependencies.");
+      // No install suggestion: installs fetch/run remote code and the desktop runner blocks them.
       if (scripts.test) add("Run tests", "npm test", "Run the project test script.");
       if (scripts.build) add("Build", "npm run build", "Run the project build script.");
       if (scripts.start) add("Start", "npm start", "Start the project locally.");
@@ -1247,7 +1827,7 @@
     const clean = normalizeCodeProject(project);
     if (!clean) throw new Error("Project is invalid.");
     return { app: "AgentForge", type: "code-project", version: 1, exportedAt: new Date().toISOString(),
-      project: { ...clean, checkpoints: [], log: [], config: { permissions: clean.config.permissions, workspaceRoots: [] }, files: clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: redactCodeSecrets(f.draft) })) } };
+      project: { ...clean, loadReport: undefined, checkpoints: [], log: [], config: { permissions: clean.config.permissions, workspaceRoots: [] }, files: clean.files.filter((f) => !isSecretCodePath(f.path)).map((f) => ({ path: f.path, content: redactCodeSecrets(f.draft) })) } };
   }
   function parseCodeProjectImport(text) {
     if (typeof text !== "string" || text.length > LIMITS.importBytes) throw new Error("Project import is too large.");
@@ -1559,21 +2139,141 @@
       source: cleanLimit ? source : "unknown"
     };
   }
-  function contextUsageModel(messages, tools, provider, intensity = "balanced") {
-    const cleanProvider = normalizeProvider(provider);
-    const plan = reasoningPlan(cleanProvider, intensity);
-    const outputReserve = Math.min(cleanProvider.maxOutputTokens, plan.maxTokensCap);
-    const budgeted = applyInputTokenBudget(messages, tools, cleanProvider.contextTokens);
+  function contextUsageModel(messages, tools, provider, intensity = "balanced", reasoningLevelValue = "auto") {
+    /* Null/invalid providers previously crashed here (normalizeProvider
+       returns null); fall back to a validated default provider. */
+    const cleanProvider = normalizeProvider(provider) ||
+      normalizeProvider({ type: "demo", presetId: "demo", model: "demo" });
+    const plan = reasoningPlan(cleanProvider, intensity, reasoningLevelValue);
+    const limit = tokenLimitValue(cleanProvider.contextTokens, "input", TOKEN_LIMITS.input.defaultValue);
+    const requestedReserve = Math.min(
+      tokenLimitValue(cleanProvider.maxOutputTokens, "output", TOKEN_LIMITS.output.defaultValue),
+      plan.maxTokensCap);
+    /* A reserve larger than the whole input limit is a configuration
+       error, not a 100% bar: clamp the displayed reserve to the limit
+       and flag it so the UI can say so. */
+    const reserveExceedsLimit = requestedReserve > limit;
+    const outputReserve = Math.min(requestedReserve, limit);
+    const budgeted = applyInputTokenBudget(messages, tools, limit);
     const used = budgeted.estimatedInputTokens;
-    const limit = cleanProvider.contextTokens;
     const remaining = Math.max(0, limit - used - outputReserve);
     const percent = Math.min(100, (used + outputReserve) / Math.max(1, limit) * 100);
+    const budget = compactionBudget(cleanProvider);
     return {
-      used, inputLimit: limit, outputReserve, remaining, percent,
+      used, inputLimit: limit, outputReserve, requestedOutputReserve: requestedReserve,
+      reserveExceedsLimit, remaining, percent,
+      percentRaw: (used + outputReserve) / Math.max(1, limit) * 100,
+      effectiveBudget: budget.effectiveBudget,
+      autoThresholdTokens: budget.autoThresholdTokens,
+      targetTokens: budget.targetTokens,
       usedPercent: Math.min(100, used / Math.max(1, limit) * 100),
       reservePercent: Math.min(100, outputReserve / Math.max(1, limit) * 100),
-      level: percent >= 95 ? "critical" : percent >= 85 ? "warning" : percent >= 70 ? "notice" : "ok",
-      truncated: budgeted.truncated, warning: budgeted.warning, source: "local-estimate"
+      /* Same levels as the footer/compaction policy: soft 70% / auto 80% /
+         hard 95% of the effective budget, judged on used input tokens. */
+      level: used >= budget.hardThresholdTokens ? "critical"
+        : used >= budget.autoThresholdTokens ? "warning"
+        : used >= budget.softWarnTokens ? "notice" : "ok",
+      truncated: budgeted.truncated,
+      warning: [budgeted.warning,
+        reserveExceedsLimit ? `Output reserve (${requestedReserve.toLocaleString("en-US")} tokens) exceeds the input context limit (${limit.toLocaleString("en-US")} tokens); lower maximum output or raise the input limit.` : ""
+      ].filter(Boolean).join(" "),
+      source: "local-estimate"
+    };
+  }
+  /* Footer context fill + auto-compact (MiniMax 1.2.7 review fix).
+     One estimator (estimateMessageTokens) and one budget model feed the
+     footer, the run estimate, the compaction banner, and the planner, so
+     every number on screen agrees.
+     Effective budget = input limit - output reserve (capped at 25% of the
+     limit) - tool-round reserve (5%, capped 4,096) - safety reserve (5%).
+     Soft warning at 70% of the effective budget, auto-compact at 80%,
+     hard ceiling at 95%. Compaction targets 40% of the raw limit (inside
+     the 40-50% band), which leaves a wide hysteresis gap below the auto
+     threshold so the next message cannot immediately re-trigger it.
+     Auto-compaction is skipped when the projected saving is under 25%
+     (unless the hard ceiling is crossed), preventing thrash. */
+  const COMPACTION_POLICY = Object.freeze({
+    softWarnPercent: 70, autoPercent: 80, hardPercent: 95,
+    targetPercent: 40, minSavingsShare: 0.25
+  });
+  /* Legacy export: percent of the *effective* budget that auto-compacts. */
+  const AUTO_COMPACT_PERCENT = COMPACTION_POLICY.autoPercent;
+  function compactionBudget(provider) {
+    const cleanProvider = normalizeProvider(provider) ||
+      normalizeProvider({ type: "demo", presetId: "demo", model: "demo" });
+    const limit = tokenLimitValue(cleanProvider.contextTokens, "input", TOKEN_LIMITS.input.defaultValue);
+    const outputReserve = Math.min(
+      tokenLimitValue(cleanProvider.maxOutputTokens, "output", TOKEN_LIMITS.output.defaultValue),
+      Math.floor(limit * 0.25));
+    const toolReserve = Math.min(4096, Math.ceil(limit * 0.05));
+    const safetyReserve = Math.ceil(limit * 0.05);
+    const effectiveBudget = Math.max(Math.floor(limit * 0.5),
+      limit - outputReserve - toolReserve - safetyReserve);
+    const autoThresholdTokens = Math.floor(effectiveBudget * COMPACTION_POLICY.autoPercent / 100);
+    const targetTokens = Math.min(Math.round(limit * COMPACTION_POLICY.targetPercent / 100),
+      Math.floor(autoThresholdTokens * 0.85));
+    return {
+      limit, outputReserve, toolReserve, safetyReserve, effectiveBudget,
+      softWarnTokens: Math.floor(effectiveBudget * COMPACTION_POLICY.softWarnPercent / 100),
+      autoThresholdTokens,
+      hardThresholdTokens: Math.floor(effectiveBudget * COMPACTION_POLICY.hardPercent / 100),
+      targetTokens,
+      thresholdPercent: COMPACTION_POLICY.autoPercent,
+      targetPercent: COMPACTION_POLICY.targetPercent
+    };
+  }
+  function contextFillModel(messages, provider, extraTokens = 0) {
+    const budget = compactionBudget(provider);
+    const used = (Array.isArray(messages) ? messages : [])
+      .reduce((sum, message) => sum + estimateMessageTokens(message), 0) +
+      Math.max(0, Math.round(Number(extraTokens) || 0));
+    /* percent is the honest, uncapped share of the raw input limit (it can
+       exceed 100); percentCapped only drives the bar width. */
+    const percent = used / Math.max(1, budget.limit) * 100;
+    const effectivePercent = used / Math.max(1, budget.effectiveBudget) * 100;
+    return {
+      used, limit: budget.limit, percent, percentCapped: Math.min(100, percent),
+      effectivePercent, effectiveBudget: budget.effectiveBudget,
+      outputReserve: budget.outputReserve, toolReserve: budget.toolReserve,
+      safetyReserve: budget.safetyReserve,
+      softWarnTokens: budget.softWarnTokens,
+      autoThresholdTokens: budget.autoThresholdTokens,
+      hardThresholdTokens: budget.hardThresholdTokens,
+      targetTokens: budget.targetTokens,
+      remaining: Math.max(0, budget.limit - used),
+      level: used >= budget.hardThresholdTokens ? "critical"
+        : used >= budget.autoThresholdTokens ? "warning"
+        : used >= budget.softWarnTokens ? "notice" : "ok",
+      autoCompact: used >= budget.autoThresholdTokens,
+      hard: used >= budget.hardThresholdTokens,
+      thresholdPercent: COMPACTION_POLICY.autoPercent,
+      targetPercent: COMPACTION_POLICY.targetPercent
+    };
+  }
+  function autoCompactDecision(messages, provider, extraTokens = 0) {
+    const fill = contextFillModel(messages, provider, extraTokens);
+    const list = Array.isArray(messages) ? messages : [];
+    const plan = planCompaction(list, {
+      contextLimit: fill.limit, effectiveBudget: fill.effectiveBudget,
+      thresholdTokens: fill.autoThresholdTokens,
+      hardThresholdTokens: fill.hardThresholdTokens,
+      targetTokens: fill.targetTokens,
+      keepTokens: Math.min(15000, Math.floor(fill.targetTokens * 0.5))
+    });
+    const savingsOk = plan.savingsShare >= COMPACTION_POLICY.minSavingsShare;
+    const needed = fill.autoCompact && list.length >= 4 && plan.summariseCount > 0 &&
+      (savingsOk || fill.hard);
+    return {
+      ...fill, plan,
+      projectedTokens: plan.projectedTokens,
+      projectedPercent: plan.projectedTokens / Math.max(1, fill.limit) * 100,
+      savingsShare: plan.savingsShare,
+      needed,
+      reason: needed
+        ? `Context is ${Math.round(fill.percent)}% full (${fill.used.toLocaleString("en-US")} / ${fill.limit.toLocaleString("en-US")} estimated tokens; auto-compact threshold ${fill.autoThresholdTokens.toLocaleString("en-US")} = ${COMPACTION_POLICY.autoPercent}% of the ${fill.effectiveBudget.toLocaleString("en-US")}-token effective budget); auto-compacting older messages into a summary targeting about ${fill.targetTokens.toLocaleString("en-US")} tokens (${COMPACTION_POLICY.targetPercent}%).`
+        : fill.autoCompact && list.length >= 4 && !savingsOk
+          ? `Auto-compaction skipped: projected saving is only ${Math.round(plan.savingsShare * 100)}% (minimum ${Math.round(COMPACTION_POLICY.minSavingsShare * 100)}%), so compacting now would thrash without freeing real space.`
+          : ""
     };
   }
   function defaultState() {
@@ -1586,10 +2286,78 @@
     ].map((a) => normalizeAgent(a, new Set(), new Set([provider.id])));
     return {
       version: 1, providers: [provider], agents,
-      conversations: [], conversationFolders: [], memories: [], documents: [], tasks: [], workflows: [], mcpServers: [], mediaJobs: [], mediaAssets: [], prompts: [], promptHistory: [], codeProjects: [codeProjectTemplate("web")], codeSnippets: [],
-      activity: [], companion: normalizeCompanion({}), quotaSnapshots: [], skills: emptySkillsState(), support: defaultSupport(), settings: { activeAgentId: agents[0].id, activeConversationId: "", selectedConversationFolderId: "all", theme: "main", motion: "system", composerColor: "red", requireToolApproval: true, workIntensity: "balanced", permissionMode: "ask", permissionRules: [], workspaceRoots: [], childAgentMaxDepth: 1, activeCodeProjectId: "", codeWrap: false, codeFontSize: 14, codeTabSize: 2 },
+      conversations: [], conversationFolders: [], memories: [], documents: [], tasks: [], workflows: [], schedules: [], mcpServers: [], mediaJobs: [], mediaAssets: [], prompts: [], promptHistory: [], codeProjects: [codeProjectTemplate("web")], codeSnippets: [],
+      activity: [], tombstones: { conversations: [], memories: [] }, companion: normalizeCompanion({}), quotaSnapshots: [], skills: emptySkillsState(), support: defaultSupport(), settings: { activeAgentId: agents[0].id, activeConversationId: "", selectedConversationFolderId: "all", theme: "main", motion: "system", composerColor: "black", requireToolApproval: true, workIntensity: "balanced", reasoningLevel: "auto", permissionMode: "ask", permissionRules: [], workspaceRoots: [], childAgentMaxDepth: 1, activeCodeProjectId: "", codeWrap: false, codeFontSize: 14, codeTabSize: 2 },
       usage: { requests: 0, estimatedTokens: 0, toolCalls: 0 }, usageEvents: []
     };
+  }
+
+  function normalizeTombstones(raw) {
+    const clean = (list) => {
+      const byId = new Map();
+      for (const item of arr(list, 2000)) {
+        if (!item || typeof item !== "object") continue;
+        const id = str(item.id, 100);
+        if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) continue;
+        const at = num(item.at, 0, 0, 4102444800000);
+        if (!byId.has(id) || byId.get(id) < at) byId.set(id, at);
+      }
+      return [...byId.entries()].map(([id, at]) => ({ id, at })).sort((a, b) => b.at - a.at).slice(0, 1000);
+    };
+    const source = raw && typeof raw === "object" ? raw : {};
+    return { conversations: clean(source.conversations), memories: clean(source.memories) };
+  }
+  function memoryKey(text) {
+    return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
+  }
+  /* Union merge for multi-tab / mirror recovery: neither copy may
+     clobber the other. Per item the newer updatedAt wins; a tombstone
+     newer than the item keeps a deletion deleted. Everything outside
+     conversations/memories/folders/tombstones stays from local. */
+  function mergeWorkspaceStates(local, remote) {
+    const base = local && typeof local === "object" ? local : {};
+    const other = remote && typeof remote === "object" ? remote : {};
+    const tombstones = normalizeTombstones({
+      conversations: [...(base.tombstones?.conversations || []), ...(other.tombstones?.conversations || [])],
+      memories: [...(base.tombstones?.memories || []), ...(other.tombstones?.memories || [])]
+    });
+    const dead = {
+      conversations: new Map(tombstones.conversations.map((t) => [t.id, t.at])),
+      memories: new Map(tombstones.memories.map((t) => [t.id, t.at]))
+    };
+    const union = (a, b, stamp, deadMap) => {
+      const byId = new Map();
+      for (const item of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+        if (!item || !item.id) continue;
+        const prev = byId.get(item.id);
+        if (!prev || stamp(item) >= stamp(prev)) byId.set(item.id, item);
+      }
+      return [...byId.values()].filter((item) => !(deadMap.get(item.id) > stamp(item)));
+    };
+    const conversations = union(base.conversations, other.conversations,
+      (c) => Number(c.updatedAt || c.createdAt || 0), dead.conversations)
+      .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0)).slice(0, LIMITS.conversations);
+    const memories = union(base.memories, other.memories,
+      (m) => Number(m.updatedAt || m.createdAt || 0), dead.memories)
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, LIMITS.memories);
+    const conversationFolders = union(base.conversationFolders, other.conversationFolders,
+      (f) => Number(f.updatedAt || f.createdAt || 0), new Map()).slice(0, LIMITS.conversationFolders);
+    return { ...base, conversations, memories, conversationFolders, tombstones };
+  }
+  /* A reply that was streaming when the app died is kept, marked
+     interrupted, never silently dropped or shown as complete. */
+  function recoverInterruptedMessages(state) {
+    let recovered = 0;
+    for (const conversation of (state && state.conversations) || []) {
+      for (const message of conversation.messages || []) {
+        if (message.status === "streaming") {
+          message.status = "interrupted";
+          message.content = `${String(message.content || "").trim()}\n\n[Interrupted — partial response kept.]`.trim();
+          recovered++;
+        }
+      }
+    }
+    return recovered;
   }
   function normalizeState(raw) {
     const fallback = defaultState();
@@ -1629,6 +2397,7 @@
       documents: (() => { const s = new Set(); return arr(raw.documents, LIMITS.documents).map((d) => normalizeDocument(d, s)).filter(Boolean); })(),
       tasks: (() => { const s = new Set(); return arr(raw.tasks, LIMITS.tasks).map((t) => normalizeTask(t, s)).filter(Boolean); })(),
       workflows: (() => { const s = new Set(); return arr(raw.workflows, LIMITS.workflows).map((w) => normalizeWorkflow(w, s, agentSet)).filter(Boolean); })(),
+      schedules: (() => { const s = new Set(); return arr(raw.schedules, LIMITS.schedules).map((item) => normalizeSchedule(item, s, agentSet)).filter(Boolean); })(),
       mcpServers: (() => { const s = new Set(); return arr(raw.mcpServers, LIMITS.mcpServers).map((server) => normalizeMcpServer(server, s)).filter(Boolean); })(),
       mediaJobs: (() => { const s = new Set(); return arr(raw.mediaJobs, 5000).map((j) => normalizeMediaJob(j, s)).filter(Boolean).slice(0, LIMITS.mediaJobs); })(),
       mediaAssets: (() => { const s = new Set(); return arr(raw.mediaAssets, 5000).map((a) => normalizeMediaAsset(a, s)).filter(Boolean).slice(0, LIMITS.mediaAssets); })(),
@@ -1640,6 +2409,7 @@
         id: cleanId(a.id, "activity", s), type: str(a.type, 60, "info"),
         message: str(a.message, 1000), createdAt: num(a.createdAt, Date.now(), 0, 4102444800000)
       } : null).filter(Boolean); })(),
+      tombstones: normalizeTombstones(raw.tombstones),
       companion: normalizeCompanion(raw.companion),
       quotaSnapshots: arr(raw.quotaSnapshots, 100).map(normalizeQuotaSnapshot).filter(Boolean),
       skills: normalizeSkillsState(raw.skills),
@@ -1650,9 +2420,10 @@
         selectedConversationFolderId: ["all", "unfiled", "archived"].includes(settings.selectedConversationFolderId) || folderSet.has(settings.selectedConversationFolderId) ? settings.selectedConversationFolderId : "all",
         theme: settings.theme === "dark" ? "main" : ["main", "auto", "light", "night"].includes(settings.theme) ? settings.theme : "main",
         motion: ["full", "reduced"].includes(settings.motion) ? settings.motion : "system",
-        composerColor: ["red", "gray", "black", "white"].includes(settings.composerColor) ? settings.composerColor : "red",
+        composerColor: ["red", "gray", "black", "white"].includes(settings.composerColor) ? settings.composerColor : "black",
         requireToolApproval: true,
         workIntensity: normalizeIntensity(settings.workIntensity),
+        reasoningLevel: normalizeReasoningLevel(settings.reasoningLevel),
         permissionMode: ["plan", "ask", "auto", "full"].includes(settings.permissionMode) ? settings.permissionMode : "ask", monthlyTokenBudget: Math.round(num(settings.monthlyTokenBudget, 0, 0, 1e12)),
         permissionRules: normalizePermissionRules(settings.permissionRules),
         workspaceRoots: normalizeWorkspaceRoots(settings.workspaceRoots),
@@ -1708,6 +2479,7 @@
     for (const provider of clean.providers) provider.apiKey = "";
     for (const server of clean.mcpServers) server.authHeader = "";
     for (const project of clean.codeProjects) {
+      delete project.loadReport;
       project.files = project.files.filter((f) => !isSecretCodePath(f.path))
         .map((f) => ({ ...f, content: redactCodeSecrets(f.content), draft: redactCodeSecrets(f.draft) }));
       project.checkpoints = []; project.log = [];
@@ -1935,7 +2707,7 @@
     async initialize(signal) {
       const result = await this.request("initialize", {
         protocolVersion: "2025-03-26", capabilities: {},
-        clientInfo: { name: "AgentForge", version: "1.1.1" }
+        clientInfo: { name: "AgentForge", version: "1.2.14" }
       }, signal);
       this.protocolVersion = str(result && result.protocolVersion, 40, "2025-03-26");
       await this.request("notifications/initialized", {}, signal).catch(() => null);
@@ -1966,7 +2738,11 @@
     // Script-aware rough estimate: CJK characters cost about one token
     // each, other text about four characters per token. Always an estimate.
     let cjk = 0;
-    for (const ch of value) if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(ch)) cjk++;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0x3400 && code <= 0x9fff) ||
+          (code >= 0xac00 && code <= 0xd7af) || (code >= 0xf900 && code <= 0xfaff)) cjk++;
+    }
     return Math.max(1, Math.ceil(cjk + (value.length - cjk) / 4));
   }
   function demoReply(prompt, context = {}) {
@@ -2076,7 +2852,7 @@
       cost: Number.isFinite(cost) && cost >= 0 ? cost : null };
   }
   function streamEventDelta(event, providerType) {
-    const empty = { content: "", fragments: [], done: false, usage: null, error: null, finishReason: "" };
+    const empty = { content: "", reasoning: "", fragments: [], done: false, usage: null, error: null, finishReason: "" };
     if (!event || typeof event !== "object") return { ...empty, done: true };
     const adapter = ADAPTER_PROTOCOLS[providerType] ? providerType : protocolInfo(providerType).adapter;
     const streamError = (data) => {
@@ -2108,6 +2884,7 @@
           : null;
       return {
         content: ["response.output_text.delta", "response.refusal.delta"].includes(event.type) ? str(event.delta, LIMITS.text) : "",
+        reasoning: ["response.reasoning_summary_text.delta", "response.reasoning_text.delta"].includes(event.type) ? str(event.delta, LIMITS.text) : "",
         fragments, done: terminal || event.type === "error",
         usage: normalizeUsage(event), error,
         finishReason: event.response && event.response.status ? str(event.response.status, 80) : ""
@@ -2122,6 +2899,7 @@
       }
       if (event.type === "content_block_delta" && delta.type === "input_json_delta") fragments.push({ index: Math.min(15, Math.max(0, event.index || 0)), id: "", name: "", argsDelta: str(delta.partial_json, 20000) });
       return { content: event.type === "content_block_delta" && delta.type === "text_delta" ? str(delta.text, LIMITS.text) : "",
+        reasoning: event.type === "content_block_delta" && delta.type === "thinking_delta" ? str(delta.thinking, LIMITS.text) : "",
         fragments, done: event.type === "message_stop" || event.type === "error", usage: normalizeUsage(event),
         error: event.type === "error" ? streamError(event) : null,
         finishReason: str(delta.stop_reason || (event.message && event.message.stop_reason), 80) };
@@ -2130,6 +2908,7 @@
       const candidate = event.candidates && event.candidates[0] || {};
       const parts = candidate.content && candidate.content.parts || [];
       return { content: parts.filter((part) => !part.thought).map((part) => part.text || "").join("").slice(0, LIMITS.text),
+        reasoning: parts.filter((part) => part.thought).map((part) => part.text || "").join("").slice(0, LIMITS.text),
         fragments: parts.filter((part) => part.functionCall).map((part, index) => ({ index, id: str(part.functionCall.id, 100) || `call-${index + 1}`, name: str(part.functionCall.name, 128), argsDelta: "", argsReplace: JSON.stringify(part.functionCall.args || {}), thoughtSignature: str(part.thoughtSignature, 100000) })),
         done: Boolean(candidate.finishReason), usage: normalizeUsage(event), error: streamError(event),
         finishReason: str(candidate.finishReason, 80) };
@@ -2138,26 +2917,44 @@
       const delta = event.delta || {};
       const content = delta.message && Array.isArray(delta.message.content) ? delta.message.content.map((part) => part.text || "").join("") : str(delta.message && delta.message.content, LIMITS.text);
       const calls = delta.message && (delta.message.tool_calls || delta.message.toolCalls) || [];
-      return { content, fragments: calls.map((call, index) => ({ index, id: str(call.id, 100), name: str(call.function && call.function.name || call.name, 128), argsDelta: typeof (call.function && call.function.arguments) === "string" ? call.function.arguments : "" })),
+      const thinkingParts = delta.message && Array.isArray(delta.message.content)
+        ? delta.message.content.filter((part) => part && (part.type === "thinking" || part.thinking)).map((part) => part.thinking || part.text || "").join("") : "";
+      return { content, reasoning: thinkingParts.slice(0, LIMITS.text), fragments: calls.map((call, index) => ({ index, id: str(call.id, 100), name: str(call.function && call.function.name || call.name, 128), argsDelta: typeof (call.function && call.function.arguments) === "string" ? call.function.arguments : "" })),
         done: event.type === "message-end", usage: normalizeUsage(event), error: streamError(event), finishReason: str(delta.finish_reason, 80) };
     }
     if (adapter === "bedrock-converse") {
       const delta = event.contentBlockDelta && event.contentBlockDelta.delta || {};
-      return { content: str(delta.text, LIMITS.text), fragments: delta.toolUse ? [{ index: Math.min(15, Math.max(0, event.contentBlockIndex || 0)), id: "", name: "", argsDelta: str(delta.toolUse.input, 20000) }] : [],
+      return { content: str(delta.text, LIMITS.text),
+        reasoning: str(delta.reasoningContent && delta.reasoningContent.text, LIMITS.text), fragments: delta.toolUse ? [{ index: Math.min(15, Math.max(0, event.contentBlockIndex || 0)), id: "", name: "", argsDelta: str(delta.toolUse.input, 20000) }] : [],
         done: Boolean(event.messageStop), usage: normalizeUsage(event), error: streamError(event), finishReason: str(event.messageStop && event.messageStop.stopReason, 80) };
     }
     let content = "";
+    let reasoning = "";
+    /* Reasoning models stream thinking in delta.reasoning /
+       delta.reasoning_content (DeepSeek, GLM and other gateways) or
+       message.thinking (Ollama). It is progress, never the answer:
+       surface it separately so a long thinking stream is not a blank
+       screen and a reasoning-only reply is diagnosable. */
+    const reasoningText = (value) => typeof value === "string" ? value
+      : Array.isArray(value) ? value.map((part) => part && typeof (part.text || part.thinking) === "string" ? (part.text || part.thinking) : "").join("") : "";
     if (adapter === "ollama") {
       content = str(event.message && event.message.content, LIMITS.text);
+      reasoning = reasoningText(event.message && event.message.thinking);
     } else {
       const choice = event.choices && event.choices[0] || {};
       const delta = choice.delta || choice.message || {};
       if (typeof delta.content === "string") content = delta.content;
-      else if (Array.isArray(delta.content)) content = delta.content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
+      else if (Array.isArray(delta.content)) {
+        content = delta.content.filter((part) => !(part && ["reasoning", "thinking"].includes(part.type)))
+          .map((part) => part && typeof part.text === "string" ? part.text : "").join("");
+        reasoning += delta.content.filter((part) => part && ["reasoning", "thinking"].includes(part.type))
+          .map((part) => part.text || part.thinking || "").join("");
+      }
+      reasoning += reasoningText(delta.reasoning) + reasoningText(delta.reasoning_content) + reasoningText(delta.thinking);
       if (typeof delta.refusal === "string") content += delta.refusal;
     }
     const choice = event.choices && event.choices[0] || {};
-    return { content: content.slice(0, LIMITS.text), fragments: toolCallFragments(event, adapter),
+    return { content: content.slice(0, LIMITS.text), reasoning: reasoning.slice(0, LIMITS.text), fragments: toolCallFragments(event, adapter),
       done: adapter === "ollama" ? event.done === true : Boolean(choice.finish_reason),
       usage: normalizeUsage(event), error: streamError(event),
       finishReason: str(choice.finish_reason || event.done_reason, 80) };
@@ -2203,7 +3000,14 @@
       tool("search_memory", "Search the user's saved local memories.", { query: { type: "string" } }, ["query"]),
       tool("search_knowledge", "Search the user's local knowledge documents.", { query: { type: "string" } }, ["query"]),
       tool("save_memory", "Save a fact to persistent local memory. Requires user approval.", { text: { type: "string" } }, ["text"]),
-      tool("create_task", "Create a task in the local task list. Requires user approval.", { title: { type: "string" }, notes: { type: "string" } }, ["title"])
+      tool("create_task", "Create a task in the local task list. Requires user approval.", { title: { type: "string" }, notes: { type: "string" } }, ["title"]),
+      tool("code_list_files", "List files in the active Code Studio project with sizes and unsaved-draft flags. Read-only.", {}),
+      tool("code_read_file", "Read a Code Studio project file with line numbers. Secret-like files are blocked and secret-like text is redacted. Read-only.", { path: { type: "string" }, offset: { type: "number" }, limit: { type: "number" } }, ["path"]),
+      tool("code_search", "Search the active Code Studio project for text. Returns path, line, and preview. Read-only.", { query: { type: "string" } }, ["query"]),
+      tool("code_problems", "Run local static checks on the active Code Studio project (JSON, brackets, secret-like content, missing tests). Read-only; not a compiler.", {}),
+      tool("code_edit_file", "Edit a Code Studio file by exact text replacement. oldText must match exactly once unless replaceAll is true. Creates a checkpoint and an unsaved draft; requires user approval.", { path: { type: "string" }, oldText: { type: "string" }, newText: { type: "string" }, replaceAll: { type: "boolean" } }, ["path", "oldText", "newText"]),
+      tool("code_write_file", "Create a new Code Studio file, or overwrite only when overwrite is true. Secret-like paths are blocked. Creates a checkpoint and an unsaved draft; requires user approval.", { path: { type: "string" }, content: { type: "string" }, overwrite: { type: "boolean" } }, ["path", "content"]),
+      tool("code_run_command", "Desktop only: run one allowlisted test/build command (no shell) in the project workspace folder with a timeout and native approval. Returns exit code and capped output. On Android/browser this returns an error; use the command planner or an approved MCP tool there.", { command: { type: "string" }, timeoutSeconds: { type: "number" } }, ["command"])
     ];
   }
   /* Skills, provider presets, and work-intensity modes. Skills are
@@ -2861,29 +3665,39 @@
     return { external: true, boundary, ...decision };
   }
   function messageTokens(message) {
+    /* Single canonical estimator: footer, run estimate, compaction banner
+       and planner must never disagree (the 1,520 vs 1,560 bug). */
     if (!message || typeof message !== "object") return 0;
-    let total = estimateTokens(message.content ?? message.text ?? "");
-    if (Array.isArray(message.attachments)) {
-      for (const a of message.attachments.slice(0, 50)) {
-        total += Math.max(0, Math.min(200000, Number(a && a.estimatedTokens) || 0));
-        if (a && typeof a.extractedText === "string") total += estimateTokens(a.extractedText);
-        if (a && a.kind === "image" && a.previewDataUrl) total += 1000;
-      }
-    }
-    return total;
+    return estimateMessageTokens(message);
   }
   // Plan a compaction: keep a recent tail within keepTokens, summarise the
   // rest, and prune bulky old tool outputs first. Pure planning; the caller
   // runs the summary request and swaps the checkpoint in atomically.
+  // The plan projects the post-compaction size (checkpoint + summary budget
+  // + tail) against the 40%-of-limit target and reports the saving share,
+  // so callers can refuse low-saving compactions instead of thrashing.
   function planCompaction(messages, options = {}) {
     const opts = options && typeof options === "object" ? options : {};
     const list = Array.isArray(messages) ? messages : [];
     const contextLimit = Math.max(1000, Math.min(10000000, Number(opts.contextLimit) || 128000));
+    const effectiveBudget = Math.max(1, Math.min(contextLimit,
+      Math.round(Number(opts.effectiveBudget)) || Math.floor(contextLimit * 0.8)));
+    const rawThreshold = Number(opts.thresholdTokens);
+    const threshold = Number.isFinite(rawThreshold) && rawThreshold > 0
+      ? Math.round(rawThreshold)
+      : Math.floor(effectiveBudget * COMPACTION_POLICY.autoPercent / 100);
+    const rawHard = Number(opts.hardThresholdTokens);
+    const hardThreshold = Number.isFinite(rawHard) && rawHard > 0
+      ? Math.round(rawHard)
+      : Math.floor(effectiveBudget * COMPACTION_POLICY.hardPercent / 100);
+    const rawTarget = Number(opts.targetTokens);
+    const targetTokens = Math.max(1, Math.min(
+      Number.isFinite(rawTarget) && rawTarget > 0 ? Math.round(rawTarget)
+        : Math.round(contextLimit * COMPACTION_POLICY.targetPercent / 100),
+      Math.floor(threshold * 0.85) || 1));
     const rawKeep = Number(opts.keepTokens);
-    const keepTokens = Math.max(0, Math.min(contextLimit, Number.isFinite(rawKeep) ? rawKeep : 15000));
-    const rawBuffer = Number(opts.bufferShare);
-    const bufferShare = Math.max(0, Math.min(0.5, Number.isFinite(rawBuffer) ? rawBuffer : 0.1));
-    const threshold = Math.floor(contextLimit * (1 - bufferShare));
+    const keepTokens = Math.max(0, Math.min(targetTokens,
+      Number.isFinite(rawKeep) ? rawKeep : Math.min(15000, Math.floor(targetTokens * 0.5))));
     const sizes = list.map(messageTokens);
     const total = sizes.reduce((a, b) => a + b, 0);
     let tailTokens = 0;
@@ -2900,15 +3714,32 @@
       .filter((x) => x.role === "tool" && x.tokens > 500)
       .sort((a, b) => b.tokens - a.tokens)
       .slice(0, 1000);
+    /* Summary budget is whatever the target leaves after the tail and the
+       checkpoint wrapper (~40 tokens), never a fixed half-window. */
+    const checkpointTokens = 40;
+    const summaryBudgetTokens = head.length
+      ? Math.max(0, targetTokens - tailTokens - checkpointTokens) : 0;
+    const projectedTokens = head.length
+      ? tailTokens + checkpointTokens + summaryBudgetTokens : total;
+    const savingsShare = total > 0 && head.length
+      ? Math.max(0, (total - projectedTokens) / total) : 0;
     return {
-      needed: total >= threshold && head.length > 0,
+      needed: total >= threshold && head.length > 0 &&
+        (savingsShare >= COMPACTION_POLICY.minSavingsShare || total >= hardThreshold),
       totalTokens: total,
       threshold,
+      hardThreshold,
+      effectiveBudget,
+      targetTokens,
       contextLimit,
       keepTokens,
       tailStart,
       tailTokens,
       summariseCount: head.length,
+      summaryBudgetTokens,
+      projectedTokens,
+      projectedPercent: projectedTokens / contextLimit * 100,
+      savingsShare,
       pruneCandidates,
       pruneSavings: pruneCandidates.reduce((a, x) => a + x.tokens, 0),
       idempotencyKey: `compact:${list.length}:${total}:${tailStart}`
@@ -3223,45 +4054,63 @@
   }
   function truncateToolOutput(text, options = {}) {
     const opts = options && typeof options === "object" ? options : {};
-    const maxLines = Math.max(10, Math.min(10000, Math.floor(Number(opts.maxLines)) || 400));
-    const maxBytes = Math.max(1024, Math.min(1048576, Math.floor(Number(opts.maxBytes)) || 65536));
+    /* Requested caps are honored as given (the old minimums silently
+       raised maxLines 5 -> 10 and maxBytes 100 -> 1024, and the omitted
+       marker line pushed output to maxLines + 1). Only invalid or
+       non-positive values fall back to defaults; upper bounds remain as
+       safety limits and are reported back in the result. */
+    const requestedLines = Math.floor(Number(opts.maxLines));
+    const requestedBytes = Math.floor(Number(opts.maxBytes));
+    const maxLines = Number.isFinite(requestedLines) && requestedLines > 0
+      ? Math.min(10000, requestedLines) : 400;
+    const maxBytes = Number.isFinite(requestedBytes) && requestedBytes > 0
+      ? Math.min(1048576, requestedBytes) : 65536;
     const rawText = String(text ?? "");
     const originalBytes = utf8ByteLength(rawText);
     let originalLines = rawText ? 1 : 0;
     for (let i = 0; i < rawText.length; i++) if (rawText.charCodeAt(i) === 10) originalLines++;
+    if (rawText.endsWith("\n")) originalLines--;
     let boundedRaw = rawText;
     let truncated = false;
     const redactLimit = Math.max(262144, maxBytes * 2);
     if (rawText.length > redactLimit) {
-      boundedRaw = `${rawText.slice(0, Math.floor(redactLimit * 0.65))}\n… [output truncated] …\n${rawText.slice(-Math.floor(redactLimit * 0.35))}`;
+      /* Head and tail: test failures and summaries usually live at the
+         end, so a head-only cap loses exactly what matters. */
+      boundedRaw = `${rawText.slice(0, Math.floor(redactLimit * 0.65))}\n\u2026 [output truncated] \u2026\n${rawText.slice(-Math.floor(redactLimit * 0.35))}`;
       truncated = true;
     }
     let s = redactCodeSecrets(boundedRaw);
-    if (originalBytes > maxBytes) {
-      const marker = "\n… [output truncated] …\n";
-      const budget = Math.max(0, maxBytes - utf8ByteLength(marker));
-      const head = sliceByBytes(s, Math.floor(budget * 0.65));
-      const tail = sliceByBytes(s, budget - utf8ByteLength(head), true);
-      s = `${head}${marker}${tail}`;
+    const redacted = s !== boundedRaw;
+    const capBytes = (value) => {
+      if (utf8ByteLength(value) <= maxBytes) return value;
       truncated = true;
-    }
-    const lines = s.split("\n");
-    if (lines.length > maxLines) {
-      const keepHead = Math.ceil(maxLines * 0.7);
-      const keepTail = Math.max(0, maxLines - keepHead);
-      s = [...lines.slice(0, keepHead), `… [${lines.length - maxLines} lines omitted] …`,
+      const marker = "\n\u2026 [output truncated] \u2026\n";
+      if (maxBytes <= utf8ByteLength(marker)) return sliceByBytes(value, maxBytes);
+      const budget = maxBytes - utf8ByteLength(marker);
+      const head = sliceByBytes(value, Math.floor(budget * 0.65));
+      const tail = sliceByBytes(value, budget - utf8ByteLength(head), true);
+      return `${head}${marker}${tail}`;
+    };
+    const capLines = (value) => {
+      const lines = value.split("\n");
+      if (lines.length <= maxLines) return value;
+      truncated = true;
+      if (maxLines === 1) return `\u2026 [${lines.length} lines omitted] \u2026`;
+      const keep = maxLines - 1;
+      const keepHead = Math.ceil(keep * 0.7);
+      const keepTail = Math.max(0, keep - keepHead);
+      return [...lines.slice(0, keepHead),
+        `\u2026 [${lines.length - keep} lines omitted] \u2026`,
         ...(keepTail ? lines.slice(-keepTail) : [])].join("\n");
-      truncated = true;
-      if (utf8ByteLength(s) > maxBytes) {
-        const marker = "\n… [output truncated] …\n";
-        const budget = Math.max(0, maxBytes - utf8ByteLength(marker));
-        s = `${sliceByBytes(s, Math.floor(budget * 0.65))}${marker}${sliceByBytes(s, Math.ceil(budget * 0.35), true)}`;
-      }
-    }
+    };
+    s = capLines(capBytes(s));
+    s = capBytes(s);
+    s = capLines(s);
+    if (utf8ByteLength(s) > maxBytes) s = sliceByBytes(s, maxBytes);
     return {
-      text: s, truncated, lines: originalLines,
-      outputLines: s ? s.split("\n").length : 0,
-      originalBytes, bytes: utf8ByteLength(s)
+      text: s, truncated, redacted, lines: originalLines,
+      outputLines: s ? s.split("\n").length - (s.endsWith("\n") ? 1 : 0) : 0,
+      originalBytes, bytes: utf8ByteLength(s), maxLines, maxBytes
     };
   }
   function summariseDiagnostics(diagnostics, cap = 50) {
@@ -3291,7 +4140,7 @@
       clean: counts.error === 0 && counts.warning === 0
     };
   }
-  const READ_ONLY_BUILTIN_TOOLS = new Set(["calculator", "current_datetime", "date_time", "text_transform", "search_memory", "search_knowledge"]);
+  const READ_ONLY_BUILTIN_TOOLS = new Set(["calculator", "current_datetime", "date_time", "text_transform", "search_memory", "search_knowledge", "code_list_files", "code_read_file", "code_search", "code_problems"]);
   // Secret scanning must never silently truncate: anything beyond this
   // cap is flagged oversized and fails closed (ask), so padding a call
   // past the scan window cannot hide a secret path or value (N1/N2).
@@ -3496,8 +4345,8 @@
     // External boundary: a path resource, or an absolute path named inside
     // a shell command, outside every configured workspace root.
     let externalPath = "";
-    if (roots.length && resourceKind === "path" && !isInsideRoots(resource, roots)) externalPath = resource;
-    if (roots.length && !externalPath && resourceKind === "command") {
+    if (resourceKind === "path" && !isInsideRoots(resource, roots)) externalPath = resource;
+    if (!externalPath && resourceKind === "command") {
       for (const token of resource.split(/[\s"'`;,|&<>()]+/)) {
         const cleaned = token.replace(/^[=:\-]+/, "");
         if (/^(\/|[A-Za-z]:[\/\\]|~\/|\.\.\/)/.test(cleaned) && cleaned.length > 1 && !isInsideRoots(cleaned, roots)) {
@@ -3747,50 +4596,193 @@
       capabilities, modelDiscovery,
       setupRequired: adapter === "bedrock-converse" ? "AWS SigV4 signing is not available in the browser/Android shell. Use a compatible gateway or the Windows bridge when available." : "" };
   }
-  function reasoningPlan(provider, intensityValue) {
+  const REASONING_LEVELS = Object.freeze([
+    { id: "auto", label: "Auto", description: "Follow the Eco/Balanced/Deep/Max intensity." },
+    { id: "off", label: "Off", description: "Lowest or disabled reasoning where the provider allows it." },
+    { id: "low", label: "Low", description: "Fast, light reasoning." },
+    { id: "high", label: "High", description: "Deep reasoning for hard problems." },
+    { id: "max", label: "Max", description: "Maximum reasoning the model exposes; slowest and most expensive." }
+  ]);
+  function normalizeReasoningLevel(value) {
+    const id = str(value, 20).toLowerCase();
+    return REASONING_LEVELS.some((level) => level.id === id) ? id : "auto";
+  }
+  function reasoningPlan(provider, intensityValue, reasoningLevelValue = "auto", options = {}) {
     const intensity = WORK_INTENSITIES[normalizeIntensity(intensityValue)];
+    const reasoningLevel = normalizeReasoningLevel(reasoningLevelValue);
+    const explicit = reasoningLevel !== "auto";
     const model = str(provider && provider.model, 200).toLowerCase();
     const presetId = provider && provider.presetId || "";
     const adapter = providerCapabilities(provider).adapter;
-    const plan = { intensity: intensity.id, native: false, supported: false, label: "Budget fallback", patch: {}, maxTokensCap: intensity.maxTokensCap,
+    /* Effective output is the smaller of the configured maximum and the
+       intensity cap. Thinking budgets are clamped to it (leaving room for
+       the answer) and the note states the applied value; previously the
+       note quoted the requested budget even when the request builder had
+       clamped it or dropped thinking entirely below Anthropic's minimum. */
+    const configuredMaxOutputTokens = tokenLimitValue(
+      provider && (provider.maxOutputTokens ?? provider.maxTokens), "output", TOKEN_LIMITS.output.defaultValue);
+    const outputOverride = Math.round(Number(options && options.maxOutputTokensOverride) || 0);
+    const effectiveOutputTokens = outputOverride > 0
+      ? Math.max(TOKEN_LIMITS.output.min, Math.min(outputOverride, TOKEN_LIMITS.output.max))
+      : Math.max(TOKEN_LIMITS.output.min,
+        Math.min(configuredMaxOutputTokens, intensity.maxTokensCap));
+    const fallbackNote = explicit
+      ? `Reasoning ${reasoningLevel} cannot be sent natively for this provider/model, so AgentForge only adjusts token, tool, time, and verification budgets.`
+      : "Native reasoning control is not known for this provider/model, so AgentForge only adjusts token, tool, time, and verification budgets.";
+    const plan = { intensity: intensity.id, reasoningLevel, native: false, supported: false, label: "Budget fallback", patch: {}, maxTokensCap: Math.max(intensity.maxTokensCap, effectiveOutputTokens),
+      configuredMaxOutputTokens, effectiveOutputTokens,
       toolRounds: intensity.toolRounds, timeoutMs: intensity.timeoutMs, parallelAgents: intensity.parallelAgents, verification: intensity.verification,
-      costWarning: intensity.costWarning, note: "Native reasoning control is not known for this provider/model, so AgentForge only adjusts token, tool, time, and verification budgets." };
-    const effort = { eco: "low", balanced: "medium", deep: "high", max: "high" }[intensity.id];
-    const native = (label, patch, note) => ({ ...plan, native: true, supported: true, label, patch, note });
-    if (!provider || provider.type === "demo") return { ...plan, label: "Demo budget", note: "Demo mode has no model reasoning control; intensity only changes local budgets and verification wording." };
+      costWarning: intensity.costWarning || (reasoningLevel === "max" ? "Max reasoning is the slowest and most expensive setting." : ""),
+      note: fallbackNote };
+    const autoEffort = { eco: "low", balanced: "medium", deep: "high", max: "high" }[intensity.id];
+    const effort = explicit ? { off: "low", low: "low", high: "high", max: "high" }[reasoningLevel] : autoEffort;
+    const autoBudget = { eco: 1024, balanced: 4096, deep: 8192, max: 16384 }[intensity.id];
+    const budget = explicit ? { off: 0, low: 1024, high: 8192, max: 16384 }[reasoningLevel] : autoBudget;
+    const offNote = reasoningLevel === "off" ? " Off sends the lowest or disabled setting this API exposes; the model may still reason internally." : "";
+    const maxNote = reasoningLevel === "max" ? " Max is the highest setting this model family exposes here." : "";
+    const smallOutputNote = (value) => ["high", "xhigh", "max"].includes(value) && effectiveOutputTokens < 1024
+      ? ` Warning: effective output is only ${effectiveOutputTokens} tokens, so high reasoning may consume it before an answer appears; raise maximum output or intensity.`
+      : "";
+    const native = (label, patch, note, extra = {}) => ({ ...plan, native: true, supported: true, label, patch,
+      ...extra, note: note + offNote + maxNote + smallOutputNote(extra.effortValue || effort) });
+    if (!provider || provider.type === "demo") return { ...plan, label: "Demo budget", note: "Demo mode has no model reasoning control; intensity and reasoning level only change local budgets and verification wording." };
+    /* Native reasoning fields are sent only for the matching provider
+       preset. A third-party gateway reached through a native-looking
+       protocol (custom preset + OpenAI/Anthropic/Gemini protocol) may
+       reject unknown reasoning/thinking fields, so it gets the honest
+       budget fallback instead. */
+    const gatewayNote = (family) => ({ ...plan,
+      note: `Reasoning ${explicit ? reasoningLevel : "control"} cannot be sent natively to this third-party gateway endpoint, so no ${family} field is sent; choose the matching provider preset if this endpoint is the official API. AgentForge only adjusts token, tool, time, and verification budgets.` });
     if (adapter === "anthropic-messages") {
-      if (/claude-(opus|sonnet|haiku)-5|claude-5/.test(model)) return native("Adaptive effort", { thinking: { type: "adaptive" }, output_config: { effort: intensity.id === "max" ? "max" : effort } }, "Adaptive thinking effort is sent for this model family.");
+      if (presetId !== "anthropic") return gatewayNote("Anthropic thinking");
+      if (/claude-(opus|sonnet|haiku)-5|claude-5/.test(model)) {
+        if (reasoningLevel === "off") return native("Adaptive effort off", { output_config: { effort: "low" } },
+          "No adaptive thinking block is sent and effort is low; this family cannot fully disable reasoning.", { effortValue: "low" });
+        const value = explicit ? { low: "low", high: "high", max: "max" }[reasoningLevel]
+          : (intensity.id === "max" ? "max" : autoEffort);
+        return native("Adaptive effort", { thinking: { type: "adaptive" }, output_config: { effort: value } },
+          `Adaptive thinking effort ${value} is sent for this model family.`, { effortValue: value });
+      }
       if (/claude-(opus|sonnet|haiku)-4|claude-3-7/.test(model)) {
-        const budget = { eco: 1024, balanced: 4096, deep: 8192, max: 16384 }[intensity.id];
-        return native("Thinking budget", { thinking: { type: "enabled", budget_tokens: budget } }, `Thinking budget: ${budget} tokens, capped inside your maximum output tokens.`);
+        if (reasoningLevel === "off") return native("Thinking off", {}, "No thinking block is sent.", { appliedThinkingBudget: 0 });
+        const applied = Math.min(budget, Math.max(0, effectiveOutputTokens - 256));
+        if (applied < 1024) {
+          return native("Thinking omitted (output too small)",
+            { thinking: { type: "enabled", budget_tokens: budget } },
+            `Thinking is omitted: Anthropic requires a budget of at least 1,024 tokens below the effective output limit of ${effectiveOutputTokens} tokens, so no thinking block is sent. Raise maximum output or intensity to enable it.`,
+            { appliedThinkingBudget: 0 });
+        }
+        return native("Thinking budget", { thinking: { type: "enabled", budget_tokens: budget } },
+          applied < budget
+            ? `Thinking budget: ${applied.toLocaleString("en-US")} tokens applied (requested ${budget.toLocaleString("en-US")}, capped inside the effective output limit of ${effectiveOutputTokens.toLocaleString("en-US")} tokens).`
+            : `Thinking budget: ${budget.toLocaleString("en-US")} tokens, inside the effective output limit of ${effectiveOutputTokens.toLocaleString("en-US")} tokens.`,
+          { appliedThinkingBudget: applied });
       }
       return plan;
     }
     if (adapter === "gemini-generate-content") {
-      if (/gemini-3/.test(model)) return native("Thinking level", { generationConfig: { thinkingConfig: { thinkingLevel: effort } } }, "Thinking level is sent for this model family.");
+      if (presetId !== "google-gemini") return gatewayNote("Gemini thinking");
+      if (/gemini-3/.test(model)) {
+        const isFlash = /flash|lite/.test(model);
+        /* Gemini 3 cannot fully disable thinking. Flash/Lite accept
+           "minimal"; Pro accepts only low/high, so Off/Low/Balanced all
+           map to low there instead of sending an invalid "medium". */
+        const value = reasoningLevel === "off" ? (isFlash ? "minimal" : "low")
+          : explicit ? { low: "low", high: "high", max: "high" }[reasoningLevel]
+          : isFlash ? autoEffort : (intensity.id === "deep" || intensity.id === "max" ? "high" : "low");
+        return native("Thinking level", { generationConfig: { thinkingConfig: { thinkingLevel: value } } },
+          reasoningLevel === "off"
+            ? `Gemini 3 cannot fully disable thinking; thinking level ${value} is the lowest this model accepts.`
+            : `Thinking level ${value} is sent for this model family${reasoningLevel === "max" ? " (high is its ceiling)" : ""}.`,
+          { effortValue: value });
+      }
       if (/gemini-2\.5/.test(model)) {
-        const budget = { eco: 1024, balanced: 4096, deep: 8192, max: 16384 }[intensity.id];
-        return native("Thinking budget", { generationConfig: { thinkingConfig: { thinkingBudget: budget } } }, `Thinking budget: ${budget} tokens.`);
+        const isPro = /pro/.test(model);
+        const minimum = isPro ? 128 : 0;
+        const requested = reasoningLevel === "off" ? minimum : budget;
+        let applied = Math.min(requested, Math.max(0, effectiveOutputTokens - 256));
+        if (applied < minimum) applied = minimum < effectiveOutputTokens ? minimum : 0;
+        const note = reasoningLevel === "off"
+          ? (isPro
+            ? `Gemini 2.5 Pro cannot disable thinking; the minimum thinking budget of 128 tokens is sent.`
+            : "Thinking budget 0 is sent, which disables thinking on this model.")
+          : applied === 0
+            ? `Thinking budget is omitted because the effective output limit of ${effectiveOutputTokens} tokens cannot fit this model's minimum thinking budget; the model default applies. Raise maximum output or intensity.`
+            : applied < requested
+              ? `Thinking budget: ${applied.toLocaleString("en-US")} tokens applied (requested ${requested.toLocaleString("en-US")}, capped inside the effective output limit of ${effectiveOutputTokens.toLocaleString("en-US")} tokens).`
+              : `Thinking budget: ${requested.toLocaleString("en-US")} tokens.`;
+        return native("Thinking budget",
+          { generationConfig: { thinkingConfig: { thinkingBudget: requested } } }, note,
+          { appliedThinkingBudget: applied });
       }
       return plan;
     }
     if (adapter === "ollama") {
-      if (/qwen3|deepseek-r1|gpt-oss|magistral|thinking/.test(model)) return native("Thinking on/off", { think: intensity.id !== "eco" }, "This local model family exposes thinking on/off, not effort levels.");
+      if (/qwen3|deepseek-r1|gpt-oss|magistral|thinking/.test(model)) {
+        const think = explicit ? reasoningLevel !== "off" : intensity.id !== "eco";
+        return native("Thinking on/off", { think },
+          `This local model family exposes thinking on/off, not effort levels, so Low/High/Max all mean on${explicit ? "" : " and Eco means off"}.`,
+          { effortValue: think ? "high" : "low" });
+      }
       return plan;
     }
     if (adapter === "bedrock-converse") return { ...plan, label: "Setup required", note: providerCapabilities(provider).setupRequired };
     if (presetId === "deepseek" && /reasoner|deepseek-v4|thinking/.test(model)) {
-      if (intensity.id === "deep") return native("Reasoning effort", { reasoning_effort: "high" }, "High reasoning effort is sent for this model.");
-      if (intensity.id === "max") return native("Reasoning effort", { reasoning_effort: "max" }, "Maximum reasoning effort is sent for this model.");
-      return { ...plan, note: "This model does not expose a lower effort level here, so Eco/Balanced only reduce local budgets." };
+      if (reasoningLevel === "max" || (!explicit && intensity.id === "max")) return native("Reasoning effort", { reasoning_effort: "max" }, "Maximum reasoning effort is sent for this model.", { effortValue: "max" });
+      if (reasoningLevel === "high" || (!explicit && intensity.id === "deep")) return native("Reasoning effort", { reasoning_effort: "high" }, "High reasoning effort is sent for this model.", { effortValue: "high" });
+      return { ...plan, note: "This model does not expose an off/low effort level here, so Off/Low and Eco/Balanced cannot reduce its internal reasoning; only local budgets change." };
     }
-    if (presetId === "xai" && /grok-4|grok-3-mini/.test(model)) return native("Reasoning effort", { reasoning_effort: intensity.id === "eco" || intensity.id === "balanced" ? "low" : "high" }, "Low/high reasoning effort is sent for this model family.");
-    if (presetId === "groq" && /gpt-oss|qwen3|deepseek-r1/.test(model)) return native("Reasoning effort", { reasoning_effort: effort }, "Reasoning effort is sent for this model family.");
-    if (presetId === "openrouter" && /(gpt-5|o1|o3|o4|claude|gemini-2\.5|gemini-3|deepseek-r1|qwen3|thinking)/.test(model)) return native("Gateway reasoning", { reasoning: { effort } }, "Gateway reasoning effort is sent because the selected model name indicates reasoning support.");
-    if ((["openai", "azure-openai"].includes(presetId) || ["openai-chat", "openai-responses"].includes(adapter)) && /(gpt-5|gpt-[6-9]|(^|[-/])o1|(^|[-/])o3|(^|[-/])o4|codex)/.test(model)) {
+    if (presetId === "xai" && /grok-4|grok-3-mini/.test(model)) {
+      const value = effort === "high" ? "high" : "low";
+      return native("Reasoning effort", { reasoning_effort: value },
+        `Reasoning effort ${value} is sent; this family exposes only low/high and cannot disable reasoning${reasoningLevel === "max" ? ", so Max means high" : ""}.`,
+        { effortValue: value });
+    }
+    if (presetId === "groq" && /gpt-oss|qwen3|deepseek-r1/.test(model)) {
+      return native("Reasoning effort", { reasoning_effort: effort },
+        `Reasoning effort ${effort} is sent for this model family${reasoningLevel === "off" ? "; it cannot fully disable reasoning, so Off means low" : reasoningLevel === "max" ? "; high is its ceiling, so Max means high" : ""}.`,
+        { effortValue: effort });
+    }
+    if (["tokenrouter", "opencode-zen"].includes(presetId) &&
+        /(deepseek|glm|qwen3|gpt-5|(^|[-/])o[134](-|$)|claude|gemini|grok|kimi|thinking|reasoner)/.test(model)) {
+      /* These named gateways pass reasoning_effort through to reasoning
+         models (verified shape for DeepSeek/GLM-class models). Only
+         low/high are sent, plus max for DeepSeek which exposes it; if a
+         gateway/model rejects the field, the run loop retries once with
+         budget fallback only. Off cannot disable gateway reasoning, so
+         it honestly maps to low. */
+      const isDeepSeek = /deepseek/.test(model);
+      const value = reasoningLevel === "off" || reasoningLevel === "low" ? "low"
+        : reasoningLevel === "high" ? "high"
+        : reasoningLevel === "max" ? (isDeepSeek ? "max" : "high")
+        : intensity.id === "max" && isDeepSeek ? "max"
+        : intensity.id === "deep" || intensity.id === "max" ? "high" : "low";
+      return native("Gateway reasoning effort", { reasoning_effort: value },
+        `Reasoning effort ${value} is sent through this gateway for this reasoning model${reasoningLevel === "off" ? "; gateway reasoning cannot be fully disabled, so Off means low" : reasoningLevel === "max" && !isDeepSeek ? "; high is the highest level sent for this model family, so Max means high" : ""}. If the gateway rejects the field, AgentForge retries once with budget fallback only.`,
+        { effortValue: value });
+    }
+    if (presetId === "openrouter" && /(gpt-5|(^|[-/])o1|(^|[-/])o3|(^|[-/])o4|claude|gemini-2\.5|gemini-3|deepseek-r1|qwen3|thinking)/.test(model)) {
+      const value = reasoningLevel === "off" ? "none" : effort;
+      return native("Gateway reasoning", { reasoning: { effort: value } },
+        `OpenRouter gateway reasoning effort ${value} is sent because the selected model name indicates reasoning support${reasoningLevel === "max" ? "; high is the highest level sent here" : ""}.`,
+        { effortValue: value });
+    }
+    if (["openai", "azure-openai"].includes(presetId) &&
+        /(gpt-5|gpt-[6-9]|(^|[-/])o1|(^|[-/])o3|(^|[-/])o4|codex)/.test(model)) {
+      const isOSeries = /(^|[-/])o[134](-|$)/.test(model);
       const maxEffort = /gpt-5\.[2-9]|gpt-[6-9]/.test(model) ? "xhigh" : "high";
-      const value = intensity.id === "max" ? maxEffort : effort;
-      return native("Reasoning effort", adapter === "openai-responses" ? { reasoning: { effort: value } } : { reasoning_effort: value }, "Reasoning effort is sent for this model family.");
+      /* o-series and Codex models reject reasoning_effort "minimal";
+         their floor is "low". Only GPT-5-family models accept minimal. */
+      const value = reasoningLevel === "off" ? (isOSeries || /codex/.test(model) ? "low" : "minimal")
+        : reasoningLevel === "max" || (!explicit && intensity.id === "max") ? maxEffort : effort;
+      return native("Reasoning effort",
+        adapter === "openai-responses" ? { reasoning: { effort: value } } : { reasoning_effort: value },
+        `Reasoning effort ${value} is sent for this model family${reasoningLevel === "off" && value === "low" ? "; this family cannot disable reasoning and rejects \"minimal\", so Off means low" : ""}.`,
+        { effortValue: value });
+    }
+    if (["openai-chat", "openai-responses"].includes(adapter) &&
+        /(gpt-5|gpt-[6-9]|(^|[-/])o1|(^|[-/])o3|(^|[-/])o4|codex|claude|gemini)/.test(model)) {
+      return gatewayNote("OpenAI reasoning");
     }
     return plan;
   }
@@ -3815,7 +4807,9 @@
     let attachmentTokens = 0;
     if (Array.isArray(message.attachments)) {
       text += attachmentContextText(message.attachments);
-      attachmentTokens = message.attachments.reduce((sum, attachment) => sum + (attachment.kind === "image" && attachment.previewDataUrl ? 1000 : 0), 0);
+      attachmentTokens = message.attachments.reduce((sum, attachment) => sum +
+        (attachment.kind === "image" && attachment.previewDataUrl ? 1000 : 0) +
+        (!attachment.extractedText ? Math.max(0, Math.min(200000, Number(attachment.estimatedTokens) || 0)) : 0), 0);
     }
     return 4 + estimateTokens(text) + attachmentTokens;
   }
@@ -3826,17 +4820,143 @@
     const limit = tokenLimitValue(limitValue, "input", TOKEN_LIMITS.input.defaultValue);
     const sourceMessages = (Array.isArray(messages) ? messages : []).map((message) => ({ ...message }));
     const sourceTools = Array.isArray(tools) ? [...tools] : [];
-    const originalEstimatedInputTokens = sourceMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) + estimateToolTokens(sourceTools);
+    /* Token counts are computed once per message. The previous version
+       re-estimated every remaining message after each dropped unit
+       (O(n^2) over full message text), which froze the UI for seconds on
+       a few hundred long messages. */
+    const tokenCache = new Map();
+    const tokensOf = (message) => {
+      if (!tokenCache.has(message)) tokenCache.set(message, estimateMessageTokens(message));
+      return tokenCache.get(message);
+    };
+    const toolTokens = estimateToolTokens(sourceTools);
+    const originalEstimatedInputTokens = sourceMessages.reduce((sum, message) => sum + tokensOf(message), 0) + toolTokens;
     let keptTools = [...sourceTools];
+    let keptToolTokens = toolTokens;
     let droppedTools = 0;
-    const totalFor = (rows, toolRows = keptTools) => rows.reduce((sum, message) => sum + estimateMessageTokens(message), 0) + estimateToolTokens(toolRows);
+    let droppedImages = 0;
+    let droppedAttachments = 0;
     if (originalEstimatedInputTokens <= limit) {
       return { messages: sourceMessages, tools: keptTools, limit, originalEstimatedInputTokens,
-        estimatedInputTokens: originalEstimatedInputTokens, truncated: false, droppedMessages: 0, droppedTools: 0, warning: "" };
+        estimatedInputTokens: originalEstimatedInputTokens, truncated: false, droppedMessages: 0,
+        droppedTools: 0, droppedImages: 0, droppedAttachments: 0, warning: "" };
     }
+    const marker = "\n\n[AgentForge truncated older input to fit the configured input context token limit.]";
+    const markerTokens = estimateTokens(marker);
+    /* Truncate by estimated tokens, not characters: CJK text costs about
+       one token per character, so the old (tokens * 4) character cap kept
+       roughly 4x the budget for CJK input. Head and tail are kept because
+       instructions sit at the start and the question at the end. */
+    const sliceToTokens = (text, allowedTokens, fromEnd = false) => {
+      if (allowedTokens <= 0) return "";
+      let cost = 0;
+      if (!fromEnd) {
+        let end = 0;
+        while (end < text.length) {
+          const code = text.charCodeAt(end);
+          const step = code >= 0xd800 && code <= 0xdbff && end + 1 < text.length ? 2 : 1;
+          const charCost = (code >= 0x3040 && code <= 0x30ff) || (code >= 0x3400 && code <= 0x9fff) ||
+            (code >= 0xac00 && code <= 0xd7af) || (code >= 0xf900 && code <= 0xfaff) ? 1 : step / 4;
+          if (cost + charCost > allowedTokens) break;
+          cost += charCost; end += step;
+        }
+        return text.slice(0, end);
+      }
+      let start = text.length;
+      while (start > 0) {
+        let begin = start - 1;
+        const code = text.charCodeAt(begin);
+        if (code >= 0xdc00 && code <= 0xdfff && begin > 0) begin--;
+        const first = text.charCodeAt(begin);
+        const charCost = (first >= 0x3040 && first <= 0x30ff) || (first >= 0x3400 && first <= 0x9fff) ||
+          (first >= 0xac00 && first <= 0xd7af) || (first >= 0xf900 && first <= 0xfaff) ? 1 : (start - begin) / 4;
+        if (cost + charCost > allowedTokens) break;
+        cost += charCost; start = begin;
+      }
+      return text.slice(start);
+    };
+    const truncateToTokens = (text, allowedTokens) => {
+      if (estimateTokens(text) <= allowedTokens) return text;
+      const room = Math.max(0, allowedTokens - markerTokens);
+      if (room <= 0) return "";
+      const head = sliceToTokens(text, Math.ceil(room * 0.7));
+      const tail = sliceToTokens(text, room - estimateTokens(head), true);
+      return head + marker + (tail ? "\n" + tail : "");
+    };
+    /* Shrink one message to an allowance shared across its content,
+       attachment text, images, and tool-call arguments. Previously each
+       attachment got the full allowance (10 attachments kept 10x the
+       budget) and images were never dropped at all. */
+    const truncateMessage = (message, allowedTokens) => {
+      if (tokensOf(message) <= allowedTokens) return message;
+      const copy = { ...message };
+      let remaining = Math.max(0, allowedTokens - 4);
+      const attachments = Array.isArray(copy.attachments) ? copy.attachments.map((a) => ({ ...a })) : null;
+      if (attachments) {
+        for (const attachment of attachments) {
+          if (attachment.kind === "image" && attachment.previewDataUrl) {
+            /* Keep an image only when it fits with room for text; the
+               estimate already charges 1,000 tokens per image. */
+            if (remaining >= 1200) remaining -= 1000;
+            else { delete attachment.previewDataUrl; attachment.imageDropped = true; droppedImages++; }
+          }
+        }
+      }
+      const content = typeof copy.content === "string" ? copy.content : "";
+      const attachmentTextTokens = attachments
+        ? attachments.reduce((sum, a) => sum + estimateTokens(a.extractedText || ""), 0) : 0;
+      const toolCallTokens = Array.isArray(copy.tool_calls)
+        ? copy.tool_calls.reduce((sum, call) => sum + estimateTokens(JSON.stringify(call || {})), 0) : 0;
+      const contentShare = attachmentTextTokens + toolCallTokens > 0
+        ? Math.max(Math.min(remaining, 64), Math.floor(remaining *
+            estimateTokens(content) / Math.max(1, estimateTokens(content) + attachmentTextTokens + toolCallTokens)))
+        : remaining;
+      copy.content = truncateToTokens(content, Math.min(remaining, contentShare));
+      remaining = Math.max(0, remaining - estimateTokens(copy.content));
+      if (attachments) {
+        const keptAttachments = [];
+        let attachmentsLeft = attachments.length;
+        for (const attachment of attachments) {
+          const headerTokens = 48 + estimateTokens(String(attachment.name || "")) * 2;
+          if (remaining < headerTokens && !attachment.previewDataUrl) {
+            /* Even the attachment header would break the budget. */
+            droppedAttachments++;
+            attachmentsLeft--;
+            continue;
+          }
+          remaining = Math.max(0, remaining - headerTokens);
+          if (typeof attachment.extractedText === "string" && attachment.extractedText) {
+            /* Share the allowance across attachments instead of letting
+               the first one consume it all. */
+            const share = Math.max(0, Math.floor((remaining - headerTokens * (attachmentsLeft - 1)) / attachmentsLeft));
+            attachment.extractedText = truncateToTokens(attachment.extractedText, share);
+            remaining = Math.max(0, remaining - estimateTokens(attachment.extractedText));
+          }
+          attachmentsLeft--;
+          keptAttachments.push(attachment);
+        }
+        copy.attachments = keptAttachments;
+      }
+      if (Array.isArray(copy.tool_calls)) {
+        copy.tool_calls = copy.tool_calls.map((call) => {
+          const fn = call && call.function ? call.function : {};
+          const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {});
+          const callOverhead = 16 + estimateTokens(String(fn.name || ""));
+          remaining = Math.max(0, remaining - callOverhead);
+          let nextArgs = args;
+          if (estimateTokens(args) > remaining) {
+            /* Keep arguments valid JSON instead of slicing mid-string. */
+            nextArgs = "{\"_agentforge_truncated\":true}";
+          }
+          remaining = Math.max(0, remaining - estimateTokens(nextArgs));
+          return { ...call, function: { ...fn, arguments: nextArgs } };
+        });
+      }
+      tokenCache.set(copy, estimateMessageTokens(copy));
+      return copy;
+    };
     /* Group an assistant tool-call message with its tool results so budget
-       trimming never orphans a call or a result. System messages and the
-       final unit are preserved as long as possible. */
+       trimming never orphans a call or a result. */
     const systemMessages = sourceMessages.filter((message) => message.role === "system");
     const rest = sourceMessages.filter((message) => message.role !== "system");
     const units = [];
@@ -3845,73 +4965,95 @@
       if (rest[i].role === "assistant" && Array.isArray(rest[i].tool_calls) && rest[i].tool_calls.length) {
         while (i + 1 < rest.length && rest[i + 1].role === "tool") unit.push(rest[++i]);
       }
-      units.push(unit);
+      units.push({ messages: unit, tokens: unit.reduce((sum, m) => sum + tokensOf(m), 0) });
     }
     let droppedMessages = 0;
-    while (units.length > 1 && totalFor([...systemMessages, ...units.flat()]) > limit) {
-      droppedMessages += units.shift().length;
+    let systemTokens = systemMessages.reduce((sum, m) => sum + tokensOf(m), 0);
+    let unitTokens = units.reduce((sum, unit) => sum + unit.tokens, 0);
+    let firstUnit = 0;
+    while (units.length - firstUnit > 1 && systemTokens + unitTokens + keptToolTokens > limit) {
+      unitTokens -= units[firstUnit].tokens;
+      droppedMessages += units[firstUnit].messages.length;
+      firstUnit++;
     }
-    let rows = [...systemMessages, ...units.flat()];
-    const marker = "\n\n[AgentForge truncated older input to fit the configured input context token limit.]";
-    const truncateText = (message, allowedTokens) => {
-      const copy = { ...message };
-      const overhead = 4 + estimateTokens(marker);
-      const maxChars = Math.max(0, (allowedTokens - overhead) * 4);
-      const content = typeof copy.content === "string" ? copy.content : "";
-      if (content.length > maxChars) copy.content = content.slice(0, maxChars) + marker;
-      if (Array.isArray(copy.attachments)) {
-        copy.attachments = copy.attachments.map((attachment) => ({
-          ...attachment,
-          extractedText: attachment.extractedText && attachment.extractedText.length > maxChars
-            ? attachment.extractedText.slice(0, maxChars) + marker : attachment.extractedText
-        }));
-      }
-      if (Array.isArray(copy.tool_calls)) {
-        copy.tool_calls = copy.tool_calls.map((call) => {
-          const fn = call && call.function ? call.function : {};
-          const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {});
-          return { ...call, function: { ...fn, arguments: args.length > 2000 ? args.slice(0, 2000) : args } };
-        });
-      }
-      return copy;
-    };
-    if (totalFor(rows) > limit) {
-      /* First shrink system text, then the final unit, keeping a clear
-         marker. Tool definitions are dropped only as a last resort. */
-      const nonSystemTokens = rows.filter((m) => m.role !== "system").reduce((sum, m) => sum + estimateMessageTokens(m), 0);
-      const systemBudget = Math.max(32, limit - nonSystemTokens - estimateToolTokens(keptTools));
-      let remainingSystem = systemBudget;
+    /* A kept window must not start with an orphan assistant/tool message:
+       several providers reject a conversation that does not start with a
+       user turn. */
+    while (units.length - firstUnit > 1 && units[firstUnit].messages[0].role !== "user") {
+      unitTokens -= units[firstUnit].tokens;
+      droppedMessages += units[firstUnit].messages.length;
+      firstUnit++;
+    }
+    let rows = [...systemMessages, ...units.slice(firstUnit).flatMap((unit) => unit.messages)];
+    let rowsTokens = systemTokens + unitTokens;
+    const shrinkRows = (predicate, budget) => {
+      let remaining = budget;
       rows = rows.map((message) => {
-        if (message.role !== "system") return message;
-        const allowed = Math.max(16, Math.min(estimateMessageTokens(message), remainingSystem));
-        remainingSystem = Math.max(0, remainingSystem - allowed);
-        return truncateText(message, allowed);
+        if (!predicate(message)) return message;
+        const before = tokensOf(message);
+        const allowed = Math.max(0, Math.min(before, remaining));
+        remaining = Math.max(0, remaining - allowed);
+        const next = truncateMessage(message, allowed);
+        rowsTokens += tokensOf(next) - before;
+        return next;
       });
+    };
+    if (rowsTokens + keptToolTokens > limit) {
+      /* System text may not starve the actual conversation: cap it at
+         half the limit (or whatever is left after the final unit), and
+         drop excess system messages instead of truncating the final
+         user message down to the marker alone. */
+      const lastUnitTokens = units.length ? units[units.length - 1].tokens : 0;
+      const systemBudget = Math.max(32, Math.min(systemTokens,
+        limit - keptToolTokens - Math.min(lastUnitTokens, Math.floor(limit / 2))));
+      const keptSystem = [];
+      let systemRemaining = systemBudget;
+      for (const message of systemMessages) {
+        if (keptSystem.length && systemRemaining < 32) { droppedMessages++; continue; }
+        keptSystem.push(message);
+        systemRemaining -= Math.min(tokensOf(message), Math.max(0, systemRemaining));
+      }
+      if (keptSystem.length !== systemMessages.length) {
+        rows = [...keptSystem, ...rows.slice(systemMessages.length)];
+        rowsTokens = rows.reduce((sum, m) => sum + tokensOf(m), 0);
+      }
+      shrinkRows((m) => m.role === "system", systemBudget);
     }
-    if (totalFor(rows) > limit && rows.length) {
-      const lastIndex = rows.length - 1;
-      const others = rows.slice(0, lastIndex).reduce((sum, m) => sum + estimateMessageTokens(m), 0);
-      const allowed = Math.max(16, limit - others - estimateToolTokens(keptTools));
-      rows[lastIndex] = truncateText(rows[lastIndex], allowed);
+    if (rowsTokens + keptToolTokens > limit && rows.length > 1) {
+      /* Shrink older kept messages before the final one. */
+      const last = rows[rows.length - 1];
+      const othersBudget = Math.max(0, limit - keptToolTokens - Math.min(tokensOf(last), Math.max(64, Math.floor(limit / 2))));
+      shrinkRows((m) => m !== last, othersBudget);
     }
-    if (totalFor(rows) > limit && keptTools.length) {
+    if (rowsTokens + keptToolTokens > limit && keptTools.length) {
       droppedTools = keptTools.length;
       keptTools = [];
+      keptToolTokens = 0;
     }
-    if (totalFor(rows) > limit) {
-      /* Final safety pass for tiny limits / many system messages. */
-      let remaining = limit;
+    if (rowsTokens + keptToolTokens > limit && rows.length) {
+      const lastIndex = rows.length - 1;
+      const others = rows.slice(0, lastIndex).reduce((sum, m) => sum + tokensOf(m), 0);
+      const before = tokensOf(rows[lastIndex]);
+      rows[lastIndex] = truncateMessage(rows[lastIndex], Math.max(16, limit - others - keptToolTokens));
+      rowsTokens += tokensOf(rows[lastIndex]) - before;
+    }
+    if (rowsTokens + keptToolTokens > limit) {
+      /* Final safety pass: allocate what remains, final message last. */
+      let remaining = Math.max(0, limit - keptToolTokens);
       rows = rows.map((message, index) => {
-        const allowed = index === rows.length - 1 ? Math.max(8, remaining) : Math.max(8, Math.min(estimateMessageTokens(message), Math.floor(remaining / Math.max(1, rows.length - index))));
+        const allowed = index === rows.length - 1 ? remaining
+          : Math.max(0, Math.min(tokensOf(message), Math.floor(remaining / Math.max(1, rows.length - index))));
         remaining = Math.max(0, remaining - allowed);
-        return truncateText(message, allowed);
+        return truncateMessage(message, allowed);
       });
+      rowsTokens = rows.reduce((sum, m) => sum + tokensOf(m), 0);
     }
-    const estimatedInputTokens = totalFor(rows);
-    const truncated = droppedMessages > 0 || droppedTools > 0 || estimatedInputTokens < originalEstimatedInputTokens;
+    const estimatedInputTokens = rowsTokens + keptToolTokens;
+    const truncated = droppedMessages > 0 || droppedTools > 0 || droppedImages > 0 || droppedAttachments > 0 ||
+      estimatedInputTokens < originalEstimatedInputTokens;
     return { messages: rows, tools: keptTools, limit, originalEstimatedInputTokens, estimatedInputTokens,
-      truncated, droppedMessages, droppedTools,
-      warning: truncated ? `Input context limit applied: estimated input was reduced from ${originalEstimatedInputTokens.toLocaleString("en-US")} to ${estimatedInputTokens.toLocaleString("en-US")} tokens (limit ${limit.toLocaleString("en-US")}). Oldest history is removed first; token counts are estimates.` : "" };
+      truncated, droppedMessages, droppedTools, droppedImages, droppedAttachments,
+      warning: truncated ? `Input context limit applied: estimated input was reduced from ${originalEstimatedInputTokens.toLocaleString("en-US")} to ${estimatedInputTokens.toLocaleString("en-US")} tokens (limit ${limit.toLocaleString("en-US")}). Oldest history is removed first${droppedImages ? `; ${droppedImages} image attachment(s) were not sent` : ""}; token counts are estimates.` : "" };
   }
 
   function messageTextWithAttachments(message) {
@@ -3929,12 +5071,12 @@
     if (!images.length || providerSupportsVision(provider)) return [];
     return [`${images.length} image attachment${images.length === 1 ? "" : "s"} were not sent as vision input because this provider/model is not known to support vision. Attachment metadata and extracted text were sent instead; choose a vision model for OCR/image reading.`];
   }
-  function providerRequest(provider, messages, tools, intensityValue, stream = true) {
+  function providerRequest(provider, messages, tools, intensityValue, stream = true, reasoningLevelValue = "auto", options = {}) {
     const cleanProvider = normalizeProvider(provider);
     const caps = providerCapabilities(cleanProvider);
-    const plan = reasoningPlan(cleanProvider, intensityValue);
+    const plan = reasoningPlan(cleanProvider, intensityValue, reasoningLevelValue, options);
     const configuredMaxOutputTokens = cleanProvider.maxOutputTokens;
-    const maxTokens = Math.max(TOKEN_LIMITS.output.min, Math.min(configuredMaxOutputTokens, plan.maxTokensCap));
+    const maxTokens = plan.effectiveOutputTokens;
     const budgeted = applyInputTokenBudget(messages, tools, cleanProvider.contextTokens);
     const visionSupported = providerSupportsVision(cleanProvider);
     const attachmentWarnings = attachmentWarningsForProvider(cleanProvider, budgeted.messages);
@@ -3976,7 +5118,10 @@
       }
       const patch = { ...plan.patch };
       if (patch.thinking && patch.thinking.type === "enabled") {
-        const budget = Math.min(patch.thinking.budget_tokens || 0, Math.max(0, maxTokens - 256));
+        /* Use the plan's applied budget so the body matches the note the
+           user was shown, including omission below Anthropic's minimum. */
+        const budget = plan.appliedThinkingBudget !== undefined ? plan.appliedThinkingBudget
+          : Math.min(patch.thinking.budget_tokens || 0, Math.max(0, maxTokens - 256));
         if (budget >= 1024) patch.thinking = { ...patch.thinking, budget_tokens: budget };
         else delete patch.thinking;
       }
@@ -4013,9 +5158,15 @@
       }
       const generationConfig = { maxOutputTokens: maxTokens, ...((plan.patch && plan.patch.generationConfig) || {}) };
       if (generationConfig.thinkingConfig && generationConfig.thinkingConfig.thinkingBudget !== undefined) {
-        const budget = Math.min(generationConfig.thinkingConfig.thinkingBudget || 0, Math.max(0, maxTokens - 256));
-        if (budget > 0) generationConfig.thinkingConfig = { ...generationConfig.thinkingConfig, thinkingBudget: budget };
-        else delete generationConfig.thinkingConfig;
+        /* A budget of 0 is meaningful (thinking off on Flash/Lite) and
+           must be sent; deleting it silently restored the model default,
+           so "Off" was not off. The plan's applied value already encodes
+           the Pro minimum and the output-cap clamp. */
+        const budget = plan.appliedThinkingBudget !== undefined ? plan.appliedThinkingBudget
+          : Math.min(generationConfig.thinkingConfig.thinkingBudget || 0, Math.max(0, maxTokens - 256));
+        if (budget > 0 || generationConfig.thinkingConfig.thinkingBudget === 0) {
+          generationConfig.thinkingConfig = { ...generationConfig.thinkingConfig, thinkingBudget: budget };
+        } else delete generationConfig.thinkingConfig;
       }
       body = { systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents, generationConfig };
       const definitions = toolDefinitionsForAdapter(budgetedTools, caps.adapter);
@@ -4111,6 +5262,7 @@
     const caps = providerCapabilities(provider);
     const adapter = caps.adapter;
     let content = "";
+    let reasoning = "";
     let calls = [];
     let finishReason = "";
     if (adapter === "openai-responses") {
@@ -4120,6 +5272,8 @@
         if (!item || typeof item !== "object") continue;
         if (item.type === "message" && Array.isArray(item.content)) {
           for (const part of item.content) if (["output_text", "refusal", "text"].includes(part.type)) texts.push(part.text || part.refusal || "");
+        } else if (item.type === "reasoning" && Array.isArray(item.summary)) {
+          reasoning += item.summary.map((part) => part && part.text || "").join("");
         } else if (item.type === "function_call") {
           calls.push({ id: item.call_id || item.id, name: item.name, argumentsText: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}) });
         }
@@ -4129,12 +5283,14 @@
     } else if (adapter === "anthropic-messages") {
       const blocks = Array.isArray(data && data.content) ? data.content : [];
       content = blocks.filter((b) => b.type === "text").map((b) => b.text || "").join("");
+      reasoning = blocks.filter((b) => b.type === "thinking").map((b) => b.thinking || "").join("");
       calls = blocks.filter((b) => b.type === "tool_use").map((b, i) => ({ id: b.id || `call-${i + 1}`, name: b.name, argumentsText: JSON.stringify(b.input || {}) }));
       finishReason = str(data && data.stop_reason, 80);
     } else if (adapter === "gemini-generate-content") {
       const candidate = data && data.candidates && data.candidates[0] || {};
       const parts = candidate.content && candidate.content.parts || [];
       content = parts.filter((part) => !part.thought).map((part) => part.text || "").join("");
+      reasoning = parts.filter((part) => part.thought).map((part) => part.text || "").join("");
       calls = parts.filter((part) => part.functionCall).map((part, i) => ({ id: part.functionCall.id || `call-${i + 1}`, name: part.functionCall.name, argumentsText: JSON.stringify(part.functionCall.args || {}), thoughtSignature: str(part.thoughtSignature, 100000) }));
       finishReason = str(candidate.finishReason, 80);
     } else if (adapter === "cohere-chat") {
@@ -4145,6 +5301,7 @@
     } else if (adapter === "bedrock-converse") {
       const blocks = data && data.output && data.output.message && data.output.message.content || [];
       content = blocks.map((block) => block.text || "").join("");
+      reasoning = blocks.map((block) => block.reasoningContent && block.reasoningContent.text || "").join("");
       calls = blocks.filter((block) => block.toolUse).map((block, i) => ({ id: block.toolUse.toolUseId || `call-${i + 1}`, name: block.toolUse.name, argumentsText: JSON.stringify(block.toolUse.input || {}) }));
       finishReason = str(data && data.stopReason, 80);
     } else {
@@ -4153,11 +5310,36 @@
       content = message && message.content;
       if (Array.isArray(content)) content = content.map((part) => part && typeof part.text === "string" ? part.text : "").join("");
       if (message && typeof message.refusal === "string") content = `${content || ""}${message.refusal}`;
+      reasoning = [message && message.reasoning, message && message.reasoning_content, message && message.thinking]
+        .filter((value) => typeof value === "string").join("");
       calls = (message && Array.isArray(message.tool_calls) ? message.tool_calls : []).map((call, i) => ({ id: call.id || `call-${i + 1}`, name: call.function && call.function.name, argumentsText: typeof (call.function && call.function.arguments) === "string" ? call.function.arguments : JSON.stringify(call.function && call.function.arguments || {}) }));
       finishReason = str(choice.finish_reason || (data && data.done_reason), 80);
     }
-    return { content: str(content, LIMITS.text), toolCalls: normalizeToolCalls(calls), usage: normalizeUsage(data),
+    return { content: str(content, LIMITS.text), reasoning: str(reasoning, LIMITS.text), toolCalls: normalizeToolCalls(calls), usage: normalizeUsage(data),
       finishReason, protocol: caps.protocol, adapter };
+  }
+  /* A reasoning model can spend its whole output budget thinking and
+     return zero content (observed live: 16,384 reasoning tokens, empty
+     reply). Diagnose that explicitly instead of a blank/"empty" error,
+     and suggest the raised budget for one automatic retry. */
+  function emptyContentDiagnosis(result, requestMeta = {}) {
+    const content = result && typeof result.content === "string" ? result.content : "";
+    const reasoningChars = result && typeof result.reasoning === "string" ? result.reasoning.length : 0;
+    const usage = result && result.usage || {};
+    const reasoningTokens = Math.max(0, Math.round(Number(usage.reasoningTokens) || 0));
+    const finishReason = str(result && result.finishReason, 80);
+    const effective = Math.max(0, Math.round(Number(requestMeta.effectiveMaxOutputTokens) || 0));
+    const empty = !content.trim() && !(result && Array.isArray(result.toolCalls) && result.toolCalls.length);
+    const lengthFinish = /length|max[_ ]?tokens|incomplete/i.test(finishReason);
+    const thinkingExhausted = empty && (reasoningTokens > 0 || reasoningChars > 0 || lengthFinish);
+    const suggestedMaxOutputTokens = thinkingExhausted
+      ? Math.min(TOKEN_LIMITS.output.max, Math.max(32768, (effective || 16384) * 2)) : 0;
+    const warning = !empty ? ""
+      : thinkingExhausted
+        ? `The model spent its output budget on thinking${reasoningTokens ? ` (${reasoningTokens.toLocaleString("en-US")} reasoning tokens)` : ""} and returned no answer text. AgentForge can retry once with a raised output budget of ${suggestedMaxOutputTokens.toLocaleString("en-US")} tokens; if it still returns nothing, lower the reasoning level or raise maximum output in provider settings.`
+        : "Provider returned an empty response with no answer text and no thinking output.";
+    return { empty, thinkingExhausted, reasoningChars, reasoningTokens, finishReason,
+      effectiveMaxOutputTokens: effective, suggestedMaxOutputTokens, warning };
   }
   function providerError(status, data, headers, apiKey) {
     const nested = data && data.response && data.response.error ? data.response.error : null;
@@ -4200,13 +5382,79 @@
     } else if (cleanProvider.apiKey) headers.Authorization = `Bearer ${cleanProvider.apiKey}`;
     return { url, headers, adapter: caps.adapter, protocol: caps.protocol };
   }
-  function parseModelDiscovery(provider, data) {
+  /* Per-model token limits reported by discovery endpoints. Field names
+     differ per provider: Gemini inputTokenLimit/outputTokenLimit,
+     Anthropic max_input_tokens/max_tokens, OpenRouter context_length +
+     top_provider.max_completion_tokens, Groq context_window +
+     max_completion_tokens, Mistral max_context_length, vLLM
+     max_model_len, Ollama details/model_info context_length, etc.
+     Only positive reported values are used; nothing is guessed. */
+  function discoveredTokenLimit(item, kind) {
+    if (!item || typeof item !== "object") return 0;
+    const limits = TOKEN_LIMITS[kind] || TOKEN_LIMITS.input;
+    const keys = kind === "input"
+      ? ["inputTokenLimit", "input_token_limit", "max_input_tokens", "maxInputTokens",
+         "context_length", "contextLength", "context_window", "contextWindow",
+         "max_context_length", "maxContextLength", "max_model_len", "maxModelLen",
+         "context_tokens", "contextTokens", "input_context_tokens", "inputContextTokens"]
+      : ["outputTokenLimit", "output_token_limit", "max_output_tokens", "maxOutputTokens",
+         "max_completion_tokens", "maxCompletionTokens", "max_tokens", "maxTokens",
+         "output_tokens", "outputTokens"];
+    const nested = [item.top_provider, item.topProvider, item.limits, item.details,
+      item.architecture, item.capabilities, item.model_info, item.modelInfo]
+      .filter((value) => value && typeof value === "object");
+    const sources = [item, ...nested];
+    for (const source of sources) {
+      for (const key of keys) {
+        const value = Number(source[key]);
+        if (Number.isFinite(value) && value >= limits.min) return Math.min(limits.max, Math.round(value));
+      }
+      /* Ollama /api/show style: model_info: { "llama.context_length": N } */
+      if (kind === "input") {
+        for (const [key, raw] of Object.entries(source)) {
+          if (!/\.context_length$/.test(key)) continue;
+          const value = Number(raw);
+          if (Number.isFinite(value) && value >= limits.min) return Math.min(limits.max, Math.round(value));
+        }
+      }
+    }
+    return 0;
+  }
+  function parseModelDiscoveryDetails(provider, data) {
     const adapter = providerCapabilities(provider).adapter;
     const raw = adapter === "ollama" || adapter === "gemini-generate-content" ? data && data.models : data && data.data;
-    return [...new Set((Array.isArray(raw) ? raw : []).map((item) => {
-      if (adapter === "gemini-generate-content" && item && Array.isArray(item.supportedGenerationMethods) && !item.supportedGenerationMethods.includes("generateContent")) return "";
-      return str(item && (item.id || item.name || item.model), 200).trim().replace(/^models\//, "");
-    }).filter(Boolean))].sort((a, b) => a.localeCompare(b)).slice(0, 500);
+    const byId = new Map();
+    for (const item of Array.isArray(raw) ? raw : []) {
+      if (adapter === "gemini-generate-content" && item && Array.isArray(item.supportedGenerationMethods) && !item.supportedGenerationMethods.includes("generateContent")) continue;
+      const modelId = str(item && (item.id || item.name || item.model), 200).trim().replace(/^models\//, "");
+      if (!modelId) continue;
+      const detail = {
+        id: modelId,
+        contextTokens: discoveredTokenLimit(item, "input"),
+        maxOutputTokens: discoveredTokenLimit(item, "output")
+      };
+      const previous = byId.get(modelId);
+      if (!previous || (detail.contextTokens + detail.maxOutputTokens) > (previous.contextTokens + previous.maxOutputTokens)) byId.set(modelId, detail);
+    }
+    return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, 500);
+  }
+  function parseModelDiscovery(provider, data) {
+    return parseModelDiscoveryDetails(provider, data).map((detail) => detail.id);
+  }
+  /* Patch for a provider when a discovered model is selected: the model
+     name plus whichever limits the endpoint actually reported. Unreported
+     limits are left untouched so a manual value is never overwritten. */
+  function discoveredModelPatch(detail) {
+    const patch = { model: str(detail && detail.id, 200).trim() };
+    const contextTokens = discoveredTokenLimit(detail, "input") ||
+      (Number(detail && detail.contextTokens) >= TOKEN_LIMITS.input.min
+        ? Math.min(TOKEN_LIMITS.input.max, Math.round(Number(detail.contextTokens))) : 0);
+    const maxOutputTokens = discoveredTokenLimit(detail, "output") ||
+      (Number(detail && detail.maxOutputTokens) >= TOKEN_LIMITS.output.min
+        ? Math.min(TOKEN_LIMITS.output.max, Math.round(Number(detail.maxOutputTokens))) : 0);
+    if (contextTokens) { patch.contextTokens = contextTokens; patch.inputContextTokens = contextTokens; }
+    if (maxOutputTokens) { patch.maxOutputTokens = maxOutputTokens; patch.maxTokens = maxOutputTokens; }
+    return patch;
   }
 
   return {
@@ -4219,20 +5467,20 @@
     normalizePrompt, promptVariables, fillPrompt, searchPrompts, exportPrompts, parsePromptImport,
     normalizeCodePath, codeLanguage, isCodeTextPath, isSecretCodePath, normalizeCodeFile, normalizeCodeProject,
     normalizeCodeSnippet, codeProjectTemplate, codeOutline, codeSearch, codeReplace, diffLines,
-    extractCodeProposal, redactCodeSecrets, codeContext, commandRisk, commandPlan, parseGitHubRepoUrl,
+    extractCodeProposal, parseCodeProposals, validateCodeProposal, codeProblems, diffHunks, rankCodeContextFiles, exactCodeEdit, parseCodingPlan, parseTestOutput, checkpointDiff, runEstimate, companionPollDelay, KEYBOARD_SHORTCUTS, resolveShortcut, normalizeReasoningLevel, REASONING_LEVELS, SCHEDULE_REPEATS, advanceSchedule, dueSchedules, nextScheduleRun, normalizeSchedule, redactCodeSecrets, codeContext, commandRisk, commandPlan, parseGitHubRepoUrl,
     selectGitHubTree, exportCodeProject, parseCodeProjectImport, crc32, createStoredZip, parseZipProject,
     SUPPORT_CONFIG, FEATURE_CATALOG, defaultSupport, normalizeSupport, validateLicenseKey,
     licenseCheckDigit, licenseStateFromKey, hasEntitlement, entitlementsFor, isProActive, planStatus,
     API_PROTOCOLS, TOKEN_LIMITS, normalizeProtocol, protocolInfo, parseTokenLimitInput, tokenLimitValue, formatTokenLimit, applyInputTokenBudget, estimateMessageTokens, estimateToolTokens, PROVIDER_PRESETS, FIRST_PARTY_SKILL_CATALOG, WORK_INTENSITIES, normalizeIntensity, providerPreset, providerCapabilities, reasoningPlan,
-    providerRequest, parseProviderResponse, normalizeUsage, providerError, modelDiscoveryRequest, parseModelDiscovery,
+    providerRequest, parseProviderResponse, emptyContentDiagnosis, normalizeUsage, providerError, modelDiscoveryRequest, parseModelDiscovery, parseModelDiscoveryDetails, discoveredModelPatch,
     compareVersions, validateSkillManifest, parseSkillPack, emptySkillsState, normalizeSkillsState, installSkillPack,
     uninstallSkill, setSkillGlobalEnabled, setSkillAgentEnabled, skillEffectiveEnabled, activeSkillsForAgent,
     skillCatalogView, exportInstalledSkills, skillPromptForAgent, setSkillPreference, parsePortableSkillMarkdown, exportPortableSkill, resolveRunPlan, PERMISSION_MODES, permissionModeFor, toolPermissionDecision, aggregateUsage,
-    normalizeConversation, normalizeConversationFolder, sortConversations, searchConversations, conversationFolderCounts,
+    normalizeConversation, normalizeConversationFolder, normalizeTombstones, memoryKey, mergeWorkspaceStates, recoverInterruptedMessages, sortConversations, searchConversations, conversationFolderCounts,
     conversationExportData, conversationsToMarkdown, parseConversationImport, applyConversationImport, undoConversationImport,
     classifyAttachment, normalizeAttachment, extractTextAttachment, extractPdfAttachment, attachmentContextText,
     providerSupportsVision, attachmentWarningsForProvider, COMPANION_SCOPES, normalizeCompanion, companionStatusLabel,
-    normalizeQuotaSnapshot, quotaFromHeaders, usageBarModel, contextUsageModel,
+    normalizeQuotaSnapshot, quotaFromHeaders, usageBarModel, contextUsageModel, COMPACTION_POLICY, AUTO_COMPACT_PERCENT, compactionBudget, contextFillModel, autoCompactDecision,
     PERMISSION_EFFECTS, globMatch, normalizePermissionRule, normalizePermissionRules,
     normalizeWorkspaceRoots, normalizeCompactionMeta, normalizeToolOutputs, promptSlug,
     evaluatePermission, ApprovalLedger, argsDigest, LoopGuard, isInsideRoots, externalDirectoryDecision,

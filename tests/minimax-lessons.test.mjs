@@ -57,7 +57,7 @@ function writeTreeFixture(dir, parentExtra) {
     parentExtra + "\n");
 }
 async function startTree(manager, dir) {
-  const server = await manager.startDevServer({ name: "Tree fixture", command: "node parent.cjs", cwd: dir, port: 0 });
+  const server = await manager.startDevServer({ name: "Tree fixture", command: "node parent.cjs", cwd: dir, port: 0, workspaceRoots: [dir] });
   assert.ok(await waitFor(() => fs.existsSync(path.join(dir, "gc.pid"))), "grandchild started");
   return {
     server,
@@ -172,7 +172,7 @@ test("REAL adversarial: killSwitch during a pending native approval invalidates 
     });
     try {
       fs.writeFileSync(path.join(dir, "parent.cjs"), "setInterval(() => {}, 1000);\n");
-      const pending = manager.startDevServer({ name: "Pending", command: "node parent.cjs", cwd: dir, port: 0 });
+      const pending = manager.startDevServer({ name: "Pending", command: "node parent.cjs", cwd: dir, port: 0, workspaceRoots: [dir] });
       await sleep(100);
       await manager.killSwitch();
       releaseApproval(); // user approves only after the kill switch fired
@@ -332,7 +332,7 @@ test("REAL read-back: every desktop package file/extraResource exists; Windows a
 test("STATIC: desktop timers are unref'd or cleared on quit; exit prompt is double-open guarded", () => {
   const ports = read("desktop/ports.js");
   assert.match(ports, /expiryTimer\.unref/, "gateway expiry timer cannot keep the app alive");
-  assert.match(ports, /poll\.unref/, "stop poll cannot keep the app alive");
+  assert.doesNotMatch(ports, /poll\.unref/, "bounded stop poll is a safety timer: no unref (permanent-test law), cleared on finish");
   assert.match(ports, /clearInterval\(timer\)/, "health timers cleared by killSwitch");
   const main = read("desktop/main.js");
   assert.doesNotMatch(main, /timer\.unref\(\)/, "safety escalation timer must not be unref'd");
@@ -375,7 +375,7 @@ test("REAL: dev-server cwd accepts long non-ASCII paths, rejects Windows system 
   fs.mkdirSync(deep, { recursive: true });
   try {
     const manager = new PortManager({ confirmAction: async () => true });
-    assert.equal(manager.validateCwd(deep), path.resolve(deep));
+    assert.equal(manager.validateCwd(deep, [deep]), path.resolve(deep));
     const win = new PortManager({ platform: "win32", confirmAction: async () => true });
     assert.throws(() => win.validateCwd("C:\\Windows\\System32"), /system folder/);
     assert.throws(() => win.validateCwd("C:\\Program Files\\AgentForge"), /system folder/);

@@ -35,12 +35,18 @@
           catch { throw new Error("Redirect location is invalid."); }
           const safe = validateRedirect(nextUrl, currentUrl);
           if (!safe) throw new Error("Redirect to a blocked or private address was refused.");
+          if (new URL(currentUrl).protocol === "https:" && new URL(safe).protocol !== "https:") {
+            throw new Error("Redirect downgrading HTTPS was refused.");
+          }
           const crossOrigin = new URL(safe).origin !== new URL(currentUrl).origin;
           const headers = { ...(currentOptions.headers || {}) };
           if (crossOrigin) {
+            // Only a small safe list survives a cross-origin redirect;
+            // custom credential headers must not leak to the new origin.
             for (const key of Object.keys(headers)) {
-              if (/^(authorization|cookie|x-api-key|api-key|x-goog-api-key)$/i.test(key)) delete headers[key];
+              if (!/^(accept|accept-language|content-type)$/i.test(key)) delete headers[key];
             }
+            if (currentOptions.credentials) currentOptions = { ...currentOptions, credentials: "omit" };
           }
           currentOptions = { ...currentOptions, headers };
           if ([301, 302, 303].includes(status) &&

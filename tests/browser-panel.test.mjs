@@ -33,7 +33,7 @@ test("side panel has tabs, navigation, bookmarks, approval, cleanup", () => {
   assert.match(css, /prefers-reduced-motion:reduce/);
   assert.match(html, /browser-panel\.css/);
   assert.match(html, /browser-panel\.js/);
-  assert.match(html, /frame-src https: http:/);
+  assert.match(html, /frame-src https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/);
 });
 
 test("desktop browser is isolated and lifecycle-clean", () => {

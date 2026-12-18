@@ -84,7 +84,7 @@ test("each section's contents live only inside its dedicated view", () => {
   }
 });
 
-test("clean sidebar: New Chat, Search, Skills, Chats|Sections, folders with chats", () => {
+test("clean sidebar: compose icon, Search, Skills, Chats|Sections, conversation rows", () => {
   const html = read("index.html"), app = read("app.js"), css = read("style.css");
   for (const id of ["sidebar-new-chat", "sidebar-search", "sidebar-skills",
     "sidebar-tab-chats", "sidebar-tab-sections", "sidebar-chats"]) {
@@ -93,7 +93,7 @@ test("clean sidebar: New Chat, Search, Skills, Chats|Sections, folders with chat
   assert.ok(html.indexOf("sidebar-new-chat") < html.indexOf("sidebar-tabs"));
   assert.ok(html.indexOf("sidebar-tabs") < html.indexOf("sidebar-chats"));
   assert.match(app, /function renderSidebar\(\)/);
-  assert.match(app, /sidebar-folder-head/);
+  assert.match(app, /sidebar-chat-row/);
   assert.match(app, /openSidebarConversation/);
   assert.match(app, /navigate\("skills"\)/);
   assert.match(app, /sidebarTab = view === "chat" \|\| view === "tasks" \? "chats" : "sections"/);

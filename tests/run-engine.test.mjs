@@ -198,7 +198,7 @@ test("compaction planning keeps recent tail and prunes tool output", () => {
   assert.ok(plan.idempotencyKey.startsWith("compact:"));
   assert.equal(Core.planCompaction([{ role: "user", content: "hi" }], { contextLimit: 128000 }).needed, false);
   const defaulted = Core.planCompaction(messages, { contextLimit: 20000 });
-  assert.equal(defaulted.keepTokens, 15000);
+  assert.equal(defaulted.keepTokens, Math.floor(defaulted.targetTokens * 0.5), "default tail is half the 42% target");
   assert.equal(Core.planCompaction(null).totalTokens, 0);
   assert.equal(Core.planCompaction("junk", { contextLimit: "x", keepTokens: NaN }).needed, false);
 });

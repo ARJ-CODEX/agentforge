@@ -21,12 +21,12 @@ function contrast(a, b) {
 }
 
 test("composer color defaults to red and only accepts the four choices", () => {
-  assert.equal(Core.defaultState().settings.composerColor, "red");
+  assert.equal(Core.defaultState().settings.composerColor, "black");
   for (const color of ["red", "gray", "black", "white"]) {
     assert.equal(Core.normalizeState({ settings: { composerColor: color } }).settings.composerColor, color);
   }
   for (const bad of ["blue", "", null, 42, {}, ["white"]]) {
-    assert.equal(Core.normalizeState({ settings: { composerColor: bad } }).settings.composerColor, "red");
+    assert.equal(Core.normalizeState({ settings: { composerColor: bad } }).settings.composerColor, "black");
   }
 });
 

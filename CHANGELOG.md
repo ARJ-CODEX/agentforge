@@ -2,6 +2,11 @@
 
 Official downloads: https://github.com/ARJ-CODEX/agentforge/releases
 
+## 1.2.14 — 2026-12-18
+
+- Security fixes from the Qwen re-review of 1.2.13 (verified locally before fixing): bundled short flags (`python -mhttp.server`, `ruby -r<path>`, `make -C..`) blocked/validated; `npm --prefix . exec` refused; Ports dev servers check secret tokens and path arguments, fail closed with no workspace roots, and read project roots from `state.codeProjects`; `python -m http.server` binds loopback by default with `-b`/`-h`/`-a` host guards; git patch bypasses (`--format=%B`, `-U`, `--word-diff`, `-O`) blocked; fetch redirects strip custom credential headers cross-origin and refuse HTTPS downgrades; empty workspace roots fail closed in Full Access; `dotnet add`/`tool`, `bundle exec console`, and `yarn`/`pnpm node -e` blocked; child environment strips tool-home/hook variables.
+- Tests: `tests/qwen-1214-security.test.mjs` behavioral coverage for each fix plus neighboring allowed commands. Service worker cache v42.
+
 ## 1.2.13 — 2026-12-18
 
 - Security fixes from the MiniMax re-review of 1.2.12 (verified locally before fixing): `ruby -S/-r` PATH-search/require escapes blocked; `python -m` limited to pytest/unittest in the code runner (pip/http.server/zipfile refused; http.server stays available as a loopback dev server); path-bearing arguments (`npm --prefix`, `make -f`, `go -C`, `cargo --manifest-path`, `dotnet build <path>`, absolute script paths, `../` escapes) must stay inside the configured workspace roots; child environment strips `MAKEFLAGS`/`MAKEFILES`/`PIP_*` and forces `CI=true`; dev-server `--host`/`-H`/`--bind` must be loopback (bare `--host` refused); PortManager enforces the configured workspace roots passed from the Ports panel.
