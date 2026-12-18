@@ -30,3 +30,7 @@ Endpoints:
 ## Packaging priority
 
 Windows NSIS/portable and Linux AppImage/deb/tar.gz are the primary release artifacts. Android remains a companion/control build with the same shared UI foundation, clear pairing/status screens, camera/photo sending, and honest offline/unreachable states.
+
+## Auto-refresh (1.2.0)
+
+While the Companion view is visible and the phone is paired (or the desktop bridge is running), status refreshes about every 5 seconds with a visible last-updated time. Polling pauses when the view or app is hidden, backs off exponentially after errors (5s to 60s cap), never re-renders over text being typed, and its timer is cleared on view leave, disconnect, and app cleanup. Manual refresh remains available and auto-refresh can be paused. There is no QR pairing or mDNS discovery yet; the bridge URL is entered manually, and the phone token remains in local app storage (excluded from exports).
