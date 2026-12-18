@@ -4,6 +4,10 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("agentForgeDesktop", Object.freeze({
   platform: process.platform,
   confirmExit: () => ipcRenderer.invoke("agentforge-confirm-exit"),
+  runCodeCommand: (options) => ipcRenderer.invoke("agentforge-code-run",
+    options && typeof options === "object" ? options : {}),
+  cancelCodeCommand: (runId) => ipcRenderer.invoke("agentforge-code-cancel",
+    typeof runId === "string" ? runId.slice(0, 80) : ""),
   bridgeStart: (options) => ipcRenderer.invoke("agentforge-bridge-start", options),
   bridgeStop: () => ipcRenderer.invoke("agentforge-bridge-stop"),
   bridgeStatus: () => ipcRenderer.invoke("agentforge-bridge-status"),
@@ -19,7 +23,10 @@ contextBridge.exposeInMainWorld("agentForgeDesktop", Object.freeze({
     stop: (tabId) => ipcRenderer.invoke("agentforge-browser-action", tabId, "stop"),
     setZoom: (tabId, factor) => ipcRenderer.invoke("agentforge-browser-zoom", tabId, factor),
     closeTab: (tabId) => ipcRenderer.invoke("agentforge-browser-close-tab", tabId),
-    openExternal: (url) => ipcRenderer.invoke("agentforge-browser-open-external", url),
+    // Main process re-validates (scheme/private-host); preload only
+    // guarantees a bounded string crosses the bridge.
+    openExternal: (url) => ipcRenderer.invoke("agentforge-browser-open-external",
+      typeof url === "string" ? url.slice(0, 4096) : ""),
     clearData: () => ipcRenderer.invoke("agentforge-browser-clear-data"),
     capture: (tabId) => ipcRenderer.invoke("agentforge-browser-capture", tabId),
     onEvent: (callback) => {
