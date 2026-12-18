@@ -1,109 +1,23 @@
 {
   "name": "agentforge-desktop",
-  "version": "1.1.1",
+  "version": "1.2.13",
   "private": true,
   "description": "AgentForge desktop shell by A.R.J for Windows and Linux.",
   "main": "main.js",
   "author": "A.R.J",
-  "scripts": {
-    "start": "electron .",
-    "dist:win": "electron-builder --win nsis portable --x64",
-    "dist:linux": "electron-builder --linux AppImage deb tar.gz --x64"
-  },
-  "devDependencies": {
-    "electron": "^35.0.0",
-    "electron-builder": "^26.0.0"
-  },
+  "homepage": "https://github.com/ARJ-CODEX",
+  "desktopName": "AgentForge",
   "build": {
     "appId": "com.arj.agentforge",
     "productName": "AgentForge",
-    "asar": true,
-    "directories": {
-      "output": "dist"
-    },
     "files": [
       "main.js",
       "preload.js",
       "control.js",
-      "ports.js"
+      "ports.js",
+      "code-runner.js",
+      "package.json"
     ],
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "../icon-512.png",
-      "artifactName": "AgentForge-${version}-${arch}.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "deleteAppDataOnUninstall": false
-    },
-    "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "deb",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "tar.gz",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "../icon-512.png",
-      "category": "Development",
-      "synopsis": "AI agents, skills, providers, MCP tools, prompts, and Code Studio by A.R.J.",
-      "description": "AgentForge by A.R.J: AI agents, first-party and external skills, broad provider APIs, work-intensity modes, MCP tools, prompt library, media creation, and Code Studio. https://github.com/ARJ-CODEX",
-      "artifactName": "AgentForge-${version}-linux-${arch}.${ext}",
-      "desktop": {
-        "entry": {
-          "Name": "AgentForge",
-          "Comment": "AI agents, skills, providers, and Code Studio by A.R.J",
-          "Categories": "Development;Utility;",
-          "Keywords": "AI;agent;skills;MCP;code;prompts;",
-          "StartupWMClass": "AgentForge"
-        }
-      },
-      "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>",
-      "syncDesktopName": true
-    },
-    "deb": {
-      "depends": [
-        "libgtk-3-0",
-        "libnotify4",
-        "libnss3",
-        "libxss1",
-        "libxtst6",
-        "xdg-utils",
-        "libatspi2.0-0",
-        "libdrm2",
-        "libgbm1",
-        "libasound2"
-      ]
-    },
     "extraResources": [
       {
         "from": "../index.html",
@@ -116,6 +30,14 @@
       {
         "from": "../core.js",
         "to": "core.js"
+      },
+      {
+        "from": "../fetch-runtime.js",
+        "to": "fetch-runtime.js"
+      },
+      {
+        "from": "../permission-runtime.js",
+        "to": "permission-runtime.js"
       },
       {
         "from": "../app.js",
@@ -138,48 +60,20 @@
         "to": "browser-panel.js"
       },
       {
+        "from": "../layout-resize.css",
+        "to": "layout-resize.css"
+      },
+      {
+        "from": "../layout-resize.js",
+        "to": "layout-resize.js"
+      },
+      {
         "from": "../annotation.css",
         "to": "annotation.css"
       },
       {
         "from": "../annotation.js",
         "to": "annotation.js"
-      },
-      {
-        "from": "../manifest.webmanifest",
-        "to": "manifest.webmanifest"
-      },
-      {
-        "from": "../sw.js",
-        "to": "sw.js"
-      },
-      {
-        "from": "../icon.svg",
-        "to": "icon.svg"
-      },
-      {
-        "from": "../icon-192.png",
-        "to": "icon-192.png"
-      },
-      {
-        "from": "../icon-512.png",
-        "to": "icon-512.png"
-      },
-      {
-        "from": "../icon-maskable-512.png",
-        "to": "icon-maskable-512.png"
-      },
-      {
-        "from": "../apple-touch-icon.png",
-        "to": "apple-touch-icon.png"
-      },
-      {
-        "from": "../favicon.ico",
-        "to": "favicon.ico"
-      },
-      {
-        "from": "../LICENSE",
-        "to": "LICENSE"
       },
       {
         "from": "../control-panel.css",
@@ -210,23 +104,83 @@
         "to": "ports-panel.js"
       },
       {
-        "from": "../layout-resize.css",
-        "to": "layout-resize.css"
+        "from": "../sw.js",
+        "to": "sw.js"
       },
       {
-        "from": "../layout-resize.js",
-        "to": "layout-resize.js"
+        "from": "../manifest.webmanifest",
+        "to": "manifest.webmanifest"
       },
       {
-        "from": "../fetch-runtime.js",
-        "to": "fetch-runtime.js"
+        "from": "../icon.svg",
+        "to": "icon.svg"
       },
       {
-        "from": "../permission-runtime.js",
-        "to": "permission-runtime.js"
+        "from": "../icon-192.png",
+        "to": "icon-192.png"
+      },
+      {
+        "from": "../icon-512.png",
+        "to": "icon-512.png"
+      },
+      {
+        "from": "../icon-maskable-512.png",
+        "to": "icon-maskable-512.png"
+      },
+      {
+        "from": "../apple-touch-icon.png",
+        "to": "apple-touch-icon.png"
+      },
+      {
+        "from": "../favicon.ico",
+        "to": "favicon.ico"
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
       }
-    ]
-  },
-  "homepage": "https://github.com/ARJ-CODEX",
-  "desktopName": "AgentForge"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "../icon-512.png"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "../icon-512.png",
+      "category": "Development",
+      "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>"
+    }
+  }
 }
