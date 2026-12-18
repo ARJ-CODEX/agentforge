@@ -165,6 +165,32 @@ const BRIDGE_ALLOWED_ORIGINS = new Set([
   "capacitor://localhost", "http://localhost", "https://localhost",
   "http://127.0.0.1", "https://127.0.0.1"
 ]);
+/* Kimi review (1.2.15): frame-ancestors is ignored in a <meta> CSP, so
+   it is delivered as a real HTTP response header instead. The desktop
+   page itself loads via file:// (no headers); the companion bridge is
+   the HTTP server, and the default-session hook below covers any
+   HTTP(S) main-frame load of the app page. Browser-panel views use a
+   separate partition and are unaffected. */
+const FRAME_ANCESTORS_CSP = "frame-ancestors 'none'";
+function applyFrameAncestorsHeader(details) {
+  const headers = { ...((details && details.responseHeaders) || {}) };
+  const url = String((details && details.url) || "");
+  const isMainFrame = !details || details.resourceType === undefined || details.resourceType === "mainFrame";
+  if (!isMainFrame || !/^https?:/i.test(url)) return headers;
+  const key = Object.keys(headers).find((name) => name.toLowerCase() === "content-security-policy");
+  if (key) {
+    const values = Array.isArray(headers[key]) ? headers[key] : [headers[key]];
+    if (!values.some((value) => /frame-ancestors/i.test(String(value)))) {
+      headers[key] = [...values, FRAME_ANCESTORS_CSP];
+    }
+  } else {
+    headers["Content-Security-Policy"] = [FRAME_ANCESTORS_CSP];
+  }
+  if (!Object.keys(headers).some((name) => name.toLowerCase() === "x-frame-options")) {
+    headers["X-Frame-Options"] = ["DENY"];
+  }
+  return headers;
+}
 function sendJson(request, response, status, value) {
   const body = JSON.stringify(value);
   const headers = {
@@ -172,6 +198,8 @@ function sendJson(request, response, status, value) {
     "Content-Length": Buffer.byteLength(body),
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": FRAME_ANCESTORS_CSP,
+    "X-Frame-Options": "DENY",
     "Vary": "Origin"
   };
   // Never wildcard CORS: only the companion app origins are reflected.
@@ -888,6 +916,9 @@ if (app && !singleInstance) {
     }
   });
   app.whenReady().then(() => {
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      callback({ responseHeaders: applyFrameAncestorsHeader(details) });
+    });
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     registerBridgeIpc();
@@ -979,4 +1010,4 @@ async function handleSignal() {
 }
 process.on("SIGTERM", handleSignal);
 process.on("SIGINT", handleSignal);
-module.exports = { killChildTree, windowSizeForWorkArea, assertRenderer, normalizeBrowserUrl, isAllowedNavigation, trackChildProcess, stopChildProcesses, startBridge, stopBridge, publicBridgeStatus, handleBridgeRequest, approvePairing, revokePairing, updateBridgeSnapshot, getControlService, getPortManager, getCodeRunner, BRIDGE_TOKEN_TTL_MS, _bridge: bridge };
+module.exports = { killChildTree, windowSizeForWorkArea, assertRenderer, normalizeBrowserUrl, isAllowedNavigation, trackChildProcess, stopChildProcesses, startBridge, stopBridge, publicBridgeStatus, handleBridgeRequest, approvePairing, revokePairing, updateBridgeSnapshot, getControlService, getPortManager, getCodeRunner, BRIDGE_TOKEN_TTL_MS, FRAME_ANCESTORS_CSP, applyFrameAncestorsHeader, _bridge: bridge };

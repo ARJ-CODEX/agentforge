@@ -1,5 +1,5 @@
 "use strict";
-const CACHE = "agentforge-v42";
+const CACHE = "agentforge-v43";
 const ASSETS = ["./", "index.html", "style.css", "core.js", "fetch-runtime.js", "permission-runtime.js", "app.js", "guide.js", "browser-panel.css", "browser-panel.js", "layout-resize.css", "layout-resize.js", "annotation.css", "annotation.js", "control-panel.css", "control-panel.js", "ports-panel.css", "ports-panel.js", "connections.css", "connections.js", "connections-ui.js", "skills-data.js", "manifest.webmanifest", "icon-192.png"];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)));

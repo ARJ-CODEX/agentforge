@@ -2,6 +2,11 @@
 
 Official downloads: https://github.com/ARJ-CODEX/agentforge/releases
 
+## 1.2.15 — 2026-12-18
+
+- CSP fix from the Kimi review of 1.2.13: `frame-ancestors 'none'` was inside the `<meta>` CSP in `index.html`, where browsers ignore it. It is now delivered as a real HTTP response header (`Content-Security-Policy: frame-ancestors 'none'`, plus `X-Frame-Options: DENY`) on companion-bridge responses, and the desktop default session injects the same header for any HTTP(S) main-frame load. The rest of the meta CSP is unchanged; browser-panel views (separate partition) are unaffected.
+- Tests: `tests/kimi-1215-csp.test.mjs` (meta directive removed with neighbors intact, live bridge header check, session-hook merge/no-op cases). Service worker cache v43.
+
 ## 1.2.14 — 2026-12-18
 
 - Security fixes from the Qwen re-review of 1.2.13 (verified locally before fixing): bundled short flags (`python -mhttp.server`, `ruby -r<path>`, `make -C..`) blocked/validated; `npm --prefix . exec` refused; Ports dev servers check secret tokens and path arguments, fail closed with no workspace roots, and read project roots from `state.codeProjects`; `python -m http.server` binds loopback by default with `-b`/`-h`/`-a` host guards; git patch bypasses (`--format=%B`, `-U`, `--word-diff`, `-O`) blocked; fetch redirects strip custom credential headers cross-origin and refuse HTTPS downgrades; empty workspace roots fail closed in Full Access; `dotnet add`/`tool`, `bundle exec console`, and `yarn`/`pnpm node -e` blocked; child environment strips tool-home/hook variables.

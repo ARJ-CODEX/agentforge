@@ -1098,7 +1098,7 @@ html[data-motion="reduced"] .sidebar,html[data-motion="reduced"] .chat-main .con
 .message-body,.partial-response,.thinking-tail,.collapsible-body{text-align:start;unicode-bidi:plaintext}
 .message-body{white-space:pre-wrap;overflow-wrap:anywhere}
 
-/* 1.2.14: composer grows with the draft so the full text stays visible,
+/* 1.2.15: composer grows with the draft so the full text stays visible,
    capped at 42dvh (38dvh on phones); past the cap it scrolls inside. */
 .composer textarea{height:auto;min-height:56px;max-height:min(240px,42dvh);resize:none;overflow-y:hidden;field-sizing:content}
 .composer textarea.composer-textarea-capped{overflow-y:auto;overscroll-behavior:contain}

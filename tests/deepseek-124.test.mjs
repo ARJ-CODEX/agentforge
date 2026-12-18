@@ -79,6 +79,6 @@ test("reaping edges: EPERM is alive, grace windows, signal await, CSP frame", ()
   assert.ok(!ports.includes("poll.unref"));
   const html = read("index.html");
   assert.match(html, /frame-src https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/);
-  assert.match(html, /frame-ancestors 'none'/);
+  assert.ok(!html.includes("frame-ancestors"), "frame-ancestors moved to HTTP header (1.2.15), meta ignores it");
   assert.ok(!/frame-src[^"]*http:(?![/])/.test(html), "no bare http: frame source");
 });
