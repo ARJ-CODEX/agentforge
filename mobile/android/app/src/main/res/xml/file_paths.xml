@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Scoped to app-private storage only. The previous
+         external-path "." exposed all of shared external storage
+         through any granted FileProvider URI. -->
+    <files-path name="app_files" path="." />
+    <cache-path name="app_cache" path="." />
+</paths>
