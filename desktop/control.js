@@ -18,6 +18,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { cleanEnv, hasWindowsAlias } = require("./code-runner");
 
 const MODES = ["plan", "ask", "auto", "full"];
 const BROWSER_ACTIONS = ["status", "tabs", "navigate", "back", "forward", "reload", "stop", "inspect", "screenshot", "click", "type", "key", "scroll", "close_tab", "open_external"];
@@ -45,11 +46,50 @@ function redact(value) {
     .replace(/\b(cookie|set-cookie)(\s*:\s*)[^\r\n]+/gi, "$1$2[redacted]")
     .replace(/(["']?[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|credential|password|passwd|pwd|private[_-]?key|secret|session|token)[A-Za-z0-9_-]*["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&]+)/gi, "$1[redacted]");
 }
+function isLoopbackHostname(host) {
+  const value = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (value === "localhost" || value === "::1" || value === "0:0:0:0:0:0:0:1") return true;
+  const v4 = value.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  return Boolean(v4) && Number(v4[1]) === 127 &&
+    v4.slice(1).every((octet) => String(Number(octet)) === octet && Number(octet) <= 255);
+}
+function isPrivateHostname(host) {
+  // WHATWG URL parsing already normalizes 2130706433 / 0x7f000001 /
+  // 0177.0.0.1 to dotted IPv4, so range checks see the real target.
+  const value = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (isLoopbackHostname(value)) return false; // loopback handled separately
+  if (value === "0.0.0.0" || value === "::" || value.endsWith(".local") ||
+      value.endsWith(".internal") || value.endsWith(".lan") || value.endsWith(".home")) return true;
+  const mapped = value.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  const mappedHex = value.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  const v4Text = mapped ? mapped[1]
+    : mappedHex ? [parseInt(mappedHex[1], 16) >> 8, parseInt(mappedHex[1], 16) & 255,
+        parseInt(mappedHex[2], 16) >> 8, parseInt(mappedHex[2], 16) & 255].join(".")
+    : value;
+  const v4 = v4Text.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127) || (a === 192 && b === 0) ||
+      (a === 198 && (b === 18 || b === 19)) || a >= 224;
+  }
+  if (value.includes(":")) {
+    // IPv6 unique-local fc00::/7 and link-local fe80::/10.
+    const first = parseInt(value.split(":")[0] || "0", 16);
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+  }
+  return false;
+}
 function normalizeUrl(value) {
   try {
     const url = new URL(cleanText(value, 4096));
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "";
-    if (url.protocol === "http:" && !["localhost", "127.0.0.1", "::1"].includes(url.hostname)) url.protocol = "https:";
+    // SSRF guard: LAN/link-local/metadata targets are refused even
+    // over https. Loopback stays available for local dev servers;
+    // agent navigation there still needs sensitive-action approval.
+    if (isPrivateHostname(url.hostname)) return "";
+    if (url.protocol === "http:" && !isLoopbackHostname(url.hostname)) url.protocol = "https:";
     return url.toString();
   } catch { return ""; }
 }
@@ -92,13 +132,31 @@ function isInsideRoots(target, roots) {
   const resolved = path.resolve(target);
   return roots.some((root) => {
     const base = path.resolve(root);
-    return resolved === base || resolved.startsWith(base + path.sep);
+    if (process.platform === "win32") {
+      const lowerTarget = resolved.toLowerCase();
+      const lowerBase = base.toLowerCase();
+      return lowerTarget === lowerBase ||
+        lowerTarget.startsWith(lowerBase.endsWith("\\") ? lowerBase : `${lowerBase}\\`);
+    }
+    return resolved === base ||
+      resolved.startsWith(base.endsWith(path.sep) ? base : base + path.sep);
   });
 }
 function validateScopedPath(raw, roots, { write = false } = {}) {
   const value = cleanText(raw, 1024).trim();
   if (!value || value.includes("\0")) throw new Error("File path is required.");
-  if (!roots.length) throw new Error("No file scope is configured. Add an allowed folder in Control first.");
+  if (!roots || !roots.length) throw new Error("No file scope is configured. Add an allowed folder in Control first.");
+  // Windows aliases must not name a different file than the one
+  // validated: ADS streams (file.txt:hidden), device names, trailing
+  // dot/space, \\?\ extended paths, and UNC shares.
+  if (hasWindowsAlias(value) || /^\\\\/.test(value)) {
+    throw new Error("Path uses a blocked Windows alias form (ADS/UNC/device/trailing dot).");
+  }
+  for (const root of roots) {
+    if (hasWindowsAlias(String(root)) || /^\\\\/.test(String(root))) {
+      throw new Error("Allowed control folder uses a blocked Windows alias form.");
+    }
+  }
   const resolved = path.resolve(value);
   if (!isInsideRoots(resolved, roots)) throw new Error("Path is outside the allowed control folders.");
   if (SECRET_PATH_RE.test(resolved)) throw new Error("Secret-looking paths are blocked from control.");
@@ -107,12 +165,21 @@ function validateScopedPath(raw, roots, { write = false } = {}) {
   while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
   const real = fs.realpathSync(probe);
   const suffix = path.relative(probe, resolved);
+  // Suffix segments are re-checked: a not-yet-existing tail cannot
+  // contain a symlink today, but ADS/secret segments still apply.
+  if (suffix && (hasWindowsAlias(suffix) || SECRET_PATH_RE.test(suffix))) {
+    throw new Error("Path uses a blocked segment form.");
+  }
   const realTarget = suffix ? path.join(real, suffix) : real;
-  if (!isInsideRoots(realTarget, roots.map((root) => { try { return fs.realpathSync(root); } catch { return root; } }))) {
+  const realRoots = roots.map((root) => { try { return fs.realpathSync(root); } catch { return root; } });
+  if (!isInsideRoots(realTarget, realRoots)) {
     throw new Error("Path resolves outside the allowed control folders.");
   }
+  if (SECRET_PATH_RE.test(realTarget)) throw new Error("Secret-looking paths are blocked from control.");
   if (write && fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) throw new Error("Writing through a symbolic link is blocked.");
-  return resolved;
+  // Callers operate on the real target, not the renderer spelling,
+  // so a swapped symlink component cannot redirect the operation.
+  return realTarget;
 }
 function helperCommand(platform, env, action, args = {}) {
   const x = Math.round(finite(args.x, 0, 20000)), y = Math.round(finite(args.y, 0, 20000));
@@ -171,6 +238,7 @@ function createControlService(deps = {}) {
   let queueDepth = 0;
   const QUEUE_CAP = 100;
   let shortcutRegistered = false;
+  const pendingApprovals = new Set();
 
   function audit(entry) {
     const record = { id: crypto.randomUUID(), at: now(), ...entry, resource: redact(entry.resource || ""), detail: redact(entry.detail || "") };
@@ -197,7 +265,10 @@ function createControlService(deps = {}) {
       ? options.roots.map((root) => cleanText(root, 1024).trim()).filter(Boolean).slice(0, 10)
       : session.roots;
     for (const root of roots) {
-      if (!path.isAbsolute(root) || SECRET_PATH_RE.test(root)) throw new Error(`Invalid control folder: ${redact(root)}`);
+      if (!path.isAbsolute(root) || SECRET_PATH_RE.test(root) ||
+          hasWindowsAlias(root) || /^\\\\/.test(root)) {
+        throw new Error(`Invalid control folder: ${redact(root)}`);
+      }
     }
     session.generation++;
     session.mode = mode; session.roots = roots;
@@ -293,7 +364,7 @@ function createControlService(deps = {}) {
         // POSIX: own process group, or the negative-PID tree kill
         // below cannot reach grandchildren.
         detached: platform !== "win32",
-        env: { ...env, ...(command.env || {}) }
+        env: { ...cleanEnv(env), ...(command.env || {}) }
       });
       children.add(child); trackChild(child);
       let out = "", err = "", done = false;
@@ -434,7 +505,7 @@ function createControlService(deps = {}) {
         const name = cleanText(args.app, 80).toLowerCase();
         const command = (APP_ALLOW[platform] || {})[name];
         if (!command) throw new Error(`App is not in the launch allowlist: ${Object.keys(APP_ALLOW[platform] || {}).join(", ") || "none"}`);
-        const child = spawnImpl(command, [], { shell: false, detached: platform !== "win32", stdio: "ignore", windowsHide: false });
+        const child = spawnImpl(command, [], { shell: false, detached: platform !== "win32", stdio: "ignore", windowsHide: false, env: cleanEnv(env) });
         children.add(child); trackChild(child);
         child.once("exit", () => children.delete(child));
         child.once("error", () => children.delete(child));
@@ -468,9 +539,24 @@ function createControlService(deps = {}) {
       }
       case "file_read": {
         const target = validateScopedPath(args.path, session.roots);
-        const stat = fs.statSync(target);
-        if (!stat.isFile() || stat.size > 262144) throw new Error("Only text files up to 256 KB can be read.");
-        const buffer = fs.readFileSync(target);
+        // Open once and read from the descriptor (O_NOFOLLOW where
+        // available) so a path swap after validation cannot redirect
+        // the read; size/type come from fstat on the same inode.
+        const nofollow = fs.constants.O_NOFOLLOW || 0;
+        const fd = fs.openSync(target, fs.constants.O_RDONLY | nofollow);
+        let buffer;
+        try {
+          const stat = fs.fstatSync(fd);
+          if (!stat.isFile() || stat.size > 262144) throw new Error("Only text files up to 256 KB can be read.");
+          buffer = Buffer.alloc(stat.size);
+          let offset = 0;
+          while (offset < stat.size) {
+            const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
+            if (!read) break;
+            offset += read;
+          }
+          buffer = buffer.subarray(0, offset);
+        } finally { fs.closeSync(fd); }
         if (buffer.includes(0)) throw new Error("Binary files cannot be read through control.");
         const text = buffer.toString("utf8");
         if (SECRET_RE.test(text)) throw new Error("File contains secret-like text; read blocked.");
@@ -481,13 +567,39 @@ function createControlService(deps = {}) {
         const text = cleanText(args.text, 262144);
         if (SECRET_RE.test(text)) throw new Error("Secret-like text is blocked from file write.");
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        const temp = `${target}.agentforge-tmp-${crypto.randomBytes(4).toString("hex")}`;
-        fs.writeFileSync(temp, text, { encoding: "utf8", mode: 0o600 });
-        fs.renameSync(temp, target);
-        return { path: target, bytes: Buffer.byteLength(text) };
+        // Re-validate after mkdir: the parent chain that exists now
+        // is the one the rename will land in (TOCTOU narrowing), and
+        // the temp file is created O_EXCL so it cannot be pre-planted
+        // as a symlink.
+        const checked = validateScopedPath(target, session.roots, { write: true });
+        const temp = `${checked}.agentforge-tmp-${crypto.randomBytes(6).toString("hex")}`;
+        const fd = fs.openSync(temp, "wx", 0o600);
+        try { fs.writeFileSync(fd, text, "utf8"); } finally { fs.closeSync(fd); }
+        try {
+          fs.renameSync(temp, checked);
+        } catch (error) {
+          try { fs.unlinkSync(temp); } catch { /* Already gone. */ }
+          throw error;
+        }
+        // Post-rename verification: if the landed path now resolves
+        // outside scope (parent swapped mid-write), remove it.
+        let landed = "";
+        try { landed = fs.realpathSync(checked); } catch { /* Checked below. */ }
+        if (!landed || !isInsideRoots(landed, session.roots.map((root) => {
+          try { return fs.realpathSync(root); } catch { return root; }
+        }))) {
+          try { fs.unlinkSync(checked); } catch { /* Best effort. */ }
+          throw new Error("File write landed outside the allowed control folders and was removed.");
+        }
+        return { path: checked, bytes: Buffer.byteLength(text) };
       }
       case "file_open": {
         const target = validateScopedPath(args.path, session.roots);
+        // Opening an executable/script/shortcut is launching code,
+        // not viewing a document.
+        if (/\.(exe|com|bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|url|sh|bash|zsh|appimage|desktop|jar|dll|so|dylib)$/i.test(target)) {
+          throw new Error("Executable/script files cannot be opened through control.");
+        }
         if (!deps.shell) throw new Error("File opening is unavailable.");
         const error = await deps.shell.openPath(target);
         if (error) throw new Error(error);
@@ -516,9 +628,20 @@ function createControlService(deps = {}) {
         error.code = "CONTROL_APPROVAL_REQUIRED"; error.decision = decision; error.info = info;
         throw error;
       }
+      const approvalKey = `${scope}:${action}:${JSON.stringify(args)}`;
+      if (pendingApprovals.has(approvalKey)) {
+        const error = new Error("An identical control approval is already pending.");
+        error.code = "CONTROL_DENIED";
+        throw error;
+      }
+      pendingApprovals.add(approvalKey);
       let confirmed = false;
-      try { confirmed = await deps.confirmAction({ scope, action, args, info, reason: decision.reason }) === true; }
-      catch { confirmed = false; }
+      try {
+        confirmed = await deps.confirmAction({
+          scope, action, args, info, reason: decision.reason,
+          nonce: crypto.randomUUID()
+        }) === true;
+      } catch { confirmed = false; } finally { pendingApprovals.delete(approvalKey); }
       if (!confirmed || generation !== session.generation) {
         const error = new Error(generation !== session.generation
           ? "Control session changed during approval; action denied."
@@ -576,4 +699,4 @@ function createControlService(deps = {}) {
   return { configure, execute, emergencyStop, dispose, status, audit: () => auditLog.slice(), _session: session, _children: children };
 }
 
-module.exports = { createControlService, classify, policyDecision, validateScopedPath, helperCommand, normalizeUrl, redact, BROWSER_ACTIONS, COMPUTER_ACTIONS };
+module.exports = { createControlService, classify, policyDecision, validateScopedPath, helperCommand, normalizeUrl, isPrivateHostname, isLoopbackHostname, redact, BROWSER_ACTIONS, COMPUTER_ACTIONS };
