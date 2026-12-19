@@ -3873,7 +3873,7 @@
   }
   function companionSnapshot() {
     return {
-      desktopName: state.companion.desktopName, version: "1.2.16",
+      desktopName: state.companion.desktopName, version: "1.2.17",
       agents: state.agents.map((agent) => ({ id: agent.id, name: agent.name, role: agent.role })),
       tasks: state.tasks.slice(0, 100).map((task) => ({ id: task.id, title: task.title, status: task.status || "open" })),
       approvals: (getCompanionApprovals() ? getCompanionApprovals().list() : [])

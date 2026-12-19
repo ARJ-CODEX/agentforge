@@ -5,17 +5,17 @@ AgentForge is a private AI agent workspace by A.R.J for Windows, Linux, and Andr
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.2.16 (2026-12-18)
+**Current version:** 1.2.17 (2026-12-19)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.16`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.17`)
 
 AgentForge is a native downloadable app by A.R.J. Windows and Linux desktop is the primary full app; Android is the companion controller. There is no Web/PWA release.
 
 | Platform | Availability | Install |
 | --- | --- | --- |
-| Android | `AgentForge-1.2.16-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
-| Windows x64 | `AgentForge-1.2.16-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
-| Linux x64 | `AgentForge-1.2.16-linux-x86_64.AppImage`, `AgentForge-1.2.16-linux-amd64.deb`, and `AgentForge-1.2.16-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
+| Android | `AgentForge-1.2.17-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
+| Windows x64 | `AgentForge-1.2.17-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
+| Linux x64 | `AgentForge-1.2.17-linux-x86_64.AppImage`, `AgentForge-1.2.17-linux-amd64.deb`, and `AgentForge-1.2.17-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
 
 ### Verify before installing
 
