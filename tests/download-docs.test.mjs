@@ -2,13 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const read = (f) => fs.readFileSync(new URL("../" + f, import.meta.url), "utf8");
-const VERSION = "1.2.17";
+const VERSION = "1.2.18";
 const ASSETS = [
-  "AgentForge-1.2.17-android.apk",
-  "AgentForge-1.2.17-windows-x64.zip",
-  "AgentForge-1.2.17-linux-x86_64.AppImage",
-  "AgentForge-1.2.17-linux-amd64.deb",
-  "AgentForge-1.2.17-linux-x64.tar.gz",
+  "AgentForge-1.2.18-android.apk",
+  "AgentForge-1.2.18-windows-x64.zip",
+  "AgentForge-1.2.18-linux-x86_64.AppImage",
+  "AgentForge-1.2.18-linux-amd64.deb",
+  "AgentForge-1.2.18-linux-x64.tar.gz",
 ];
 test("download and version information is prominent and honest", () => {
   const readme = read("README.md"), guide = read("GUIDE.md"), inApp = read("guide.js");

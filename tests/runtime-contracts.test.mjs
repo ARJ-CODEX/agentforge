@@ -79,7 +79,7 @@ test("fetch contract: redirects re-validated, credentials stripped cross-origin"
   assert.equal(result.text, "done");
   assert.equal(seen[1].method, "GET");
   assert.equal(seen[1].headers.Authorization, undefined);
-  assert.equal(seen[1].headers["X-Custom"], "1");
+  assert.equal(seen[1].headers["X-Custom"], undefined); // custom headers stripped cross-origin (1.2.14)
 
   const blocked = FetchRuntime.createFetchAndRead({
     validateRedirect: (next) => Core.validHttpUrl(next, false),

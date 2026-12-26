@@ -3873,7 +3873,7 @@
   }
   function companionSnapshot() {
     return {
-      desktopName: state.companion.desktopName, version: "1.2.17",
+      desktopName: state.companion.desktopName, version: "1.2.18",
       agents: state.agents.map((agent) => ({ id: agent.id, name: agent.name, role: agent.role })),
       tasks: state.tasks.slice(0, 100).map((task) => ({ id: task.id, title: task.title, status: task.status || "open" })),
       approvals: (getCompanionApprovals() ? getCompanionApprovals().list() : [])
@@ -6682,7 +6682,7 @@
     const hero = el("section", "card skills-hero");
     hero.append(el("h3", "", "Declarative, permissioned, and approval-first"),
       el("p", "", "Skills add instructions and checklists. They never execute code, never receive secrets, and never bypass tool approval. Installed skills start disabled. Permission policy controls model auto-loading; explicitly naming a skill is user activation. Tool calls always need approval."),
-      el("p", "muted", `${installedCount} installed · ${activeCount} active for ${state.agents.find((agent) => agent.id === agentId).name} · Owner: A.R.J · https://github.com/ARJ-CODEX`));
+      el("p", "muted", `${installedCount} installed · ${activeCount} active for ${state.agents.find((agent) => agent.id === agentId).name} · Owner: A.R.J`));
     const discoveryStatus = el("p", "muted small", "Discovering skills…");
     hero.append(discoveryStatus);
     main.append(hero);
@@ -7065,7 +7065,7 @@
     const config = Core.SUPPORT_CONFIG;
     const entitlements = Core.entitlementsFor(state);
     const license = state.support.license;
-    main.append(pageHead("Pro / Support", "Free stays complete. Pro, sponsor, and crypto options are prepared honestly — nothing is sold or charged in this build yet.", [
+    main.append(pageHead("Pro / Support", "Free stays complete. Pro is prepared honestly — nothing is sold or charged in this build yet. Voluntary support goes through the coffee icon.", [
       button("Open Settings", "secondary-button", () => navigate("settings"))
     ]));
     const hero = el("section", "card support-hero");
@@ -7073,7 +7073,7 @@
     heroTop.append(el("h3", "", "Your plan"), el("span", "pill", planLabel()));
     hero.append(heroTop,
       el("p", "", "Every AgentForge feature available today is included free: agents, chat, memory, knowledge, prompts, Code Studio, Create, built-in tools, MCP, and backup. Pro will only add planned extras later; it will not take current features away."),
-      el("p", "muted", "There is no checkout, payment form, or wallet address in this build. AgentForge never asks for card details or crypto inside the app."));
+      el("p", "muted", "There is no Pro checkout or payment form in this build. AgentForge never asks for card details or crypto inside the app."));
     if (license.maskedKey) hero.append(el("p", "", `Saved key: ${license.maskedKey} · Status: ${planLabel()}. Only the masked key is stored on this device; the full key is never saved or exported.`));
     main.append(hero);
 
@@ -7136,30 +7136,20 @@
     main.append(licenseCard);
 
     const sponsor = el("section", "card");
-    sponsor.append(el("h3", "", "Sponsor and crypto support"),
-      el("p", "muted", "Sponsor and crypto payment options are placeholders in this build. A.R.J has not published a sponsor link, checkout, or wallet address here yet, so these buttons stay disabled instead of sending you to an invented destination."));
-    const sponsorButton = button("Sponsor link not configured yet", "secondary-button", () => {});
-    sponsorButton.disabled = true;
-    const cryptoButton = button("Crypto checkout not configured yet", "secondary-button", () => {});
-    cryptoButton.disabled = true;
-    const sponsorActions = el("div", "row");
-    sponsorActions.append(sponsorButton, cryptoButton);
-    sponsor.append(sponsorActions,
-      el("p", "", "Safety: never send crypto to an address that claims to represent AgentForge unless A.R.J publishes it in an official release. This build publishes no wallet address."));
+    sponsor.append(el("h3", "", "Support A.R.J"),
+      el("p", "muted", "To support A.R.J voluntarily, tap the coffee icon in the menu or footer — it opens the official donate page (arj-donate.pages.dev). Pro checkout is not configured yet, so Pro cannot be bought and nothing is charged here."),
+      el("p", "", "Safety: never send money or crypto to any other address or page claiming to represent AgentForge or A.R.J."));
     main.append(sponsor);
 
     const help = el("section", "card");
     help.append(el("h3", "", "Get help"),
-      el("p", "muted", "Start with the complete in-app guide. For the project and releases, use the official GitHub account below."));
-    const github = el("a", "secondary-button support-link", "A.R.J on GitHub — github.com/ARJ-CODEX");
-    github.href = config.githubUrl; github.target = "_blank"; github.rel = "noopener noreferrer";
+      el("p", "muted", "Start with the complete in-app guide."));
     const helpActions = el("div", "row");
     helpActions.append(
       button("Read the in-app guide", "primary-button", () => {
         const guideButton = $(".arj-guide-button");
         if (guideButton) guideButton.click(); else toast("Guide is unavailable in this build.", "error");
-      }),
-      github);
+      }));
     help.append(helpActions, el("p", "credit", "A.R.J"));
     main.append(help);
   }
@@ -7343,11 +7333,11 @@
     main.append(data);
     const pro = el("section", "card");
     pro.append(el("h3", "", "Pro / Support"),
-      el("p", "", `Current plan: ${planLabel()}. Free includes every feature available today. License key, sponsor, and crypto options are prepared on the Pro / Support page; no checkout or wallet is configured in this build.`),
+      el("p", "", `Current plan: ${planLabel()}. Free includes every feature available today. License key and support options are on the Pro / Support page; Pro checkout is not configured in this build, and voluntary support goes through the coffee icon.`),
       button("Open Pro / Support", "primary-button", () => navigate("support")));
     main.append(pro);
     const about = el("section", "card");
-    about.append(el("h3", "", "About AgentForge"), el("p", "", "AgentForge is a FORGE application by A.R.J. Android, Windows, Linux, web, and PWA builds share the same local workspace. Remote MCP uses Streamable HTTP; desktop stdio MCP servers require a bridge."), el("p", "", "Owner: A.R.J · https://github.com/ARJ-CODEX"), el("p", "credit", "A.R.J"));
+    about.append(el("h3", "", "About AgentForge"), el("p", "", "AgentForge is a FORGE application by A.R.J. Android, Windows, Linux, web, and PWA builds share the same local workspace. Remote MCP uses Streamable HTTP; desktop stdio MCP servers require a bridge."), el("p", "", "Owner: A.R.J"), el("p", "credit", "A.R.J"));
     main.append(about);
   }
   async function discoverModels(provider, modelInput = null, onSelect = null) {

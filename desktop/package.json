@@ -1,6 +1,6 @@
 {
   "name": "agentforge-desktop",
-  "version": "1.2.17",
+  "version": "1.2.18",
   "private": true,
   "description": "AgentForge desktop shell by A.R.J for Windows and Linux.",
   "main": "main.js",
@@ -144,6 +144,14 @@
       {
         "from": "../favicon.ico",
         "to": "favicon.ico"
+      },
+      {
+        "from": "../arj-home.webp",
+        "to": "arj-home.webp"
+      },
+      {
+        "from": "../arj-donate.webp",
+        "to": "arj-donate.webp"
       },
       {
         "from": "../LICENSE",

@@ -1105,3 +1105,104 @@ html[data-motion="reduced"] .sidebar,html[data-motion="reduced"] .chat-main .con
 @media(max-width:560px){
   .composer textarea{height:auto;min-height:52px;max-height:min(220px,38dvh)}
 }
+
+/* A.R.J links: GitHub, apps home, donate (approved NoteForge design).
+   Fixed pill footer at the very bottom, icons above the copy line; the same
+   icons sit in the sidebar (menu) footer. Clearance rules below reserve
+   space so the pill never covers the chat composer/send, guide button,
+   toasts, or scroll-end content, and nothing covers the pill. */
+.arj-links{display:flex;align-items:center;justify-content:center;gap:14px}
+.arj-links a{width:46px;height:46px;flex:none;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#f6d365;background:linear-gradient(160deg,#23232f,#101016);border:1px solid rgba(232,183,58,.55);box-shadow:0 8px 20px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,240,190,.28);transition:transform .18s var(--ease),border-color .18s}
+.arj-links a:hover{transform:translateY(-2px) scale(1.04);border-color:#e01e2b}
+.arj-links a:active{transform:scale(.93)}
+.arj-links svg{width:25px;height:25px;fill:currentColor}
+.arj-links img{width:100%;height:100%;object-fit:cover;display:block}
+.sidebar{overflow:hidden}
+.sidebar>.brand,.sidebar-actions,.sidebar-tabs{flex:none}
+.sidebar>.sidebar-chats,.sidebar>.main-nav{flex:1 1 0;min-height:0;overflow-y:auto}
+.sidebar-foot{flex:none}
+.sidebar-foot .arj-links{margin:0 0 10px}
+.sidebar-foot .credit{text-align:center;margin:0}
+.arj-footer{position:fixed;left:0;right:0;bottom:0;z-index:29;transform:none;width:auto;max-width:none;margin:0;padding:8px 12px max(8px,env(safe-area-inset-bottom,0px));border:none;border-top:1px solid rgba(232,183,58,.35);border-radius:0;background:var(--panel);box-shadow:none;box-sizing:border-box}
+.arj-copy{margin:5px 0 0;text-align:center;color:var(--muted);font-size:.8125rem;letter-spacing:.4px}
+.main{padding-bottom:126px}
+.chat-main .chat-layout{height:calc(100dvh - 177px)}
+.arj-guide-button{bottom:max(112px,env(safe-area-inset-bottom))}
+.toast-root{bottom:112px}
+.chat-main .conversation-panel,.chat-side-panel{bottom:112px}
+@media(max-width:900px){
+  .chat-main .chat-layout{height:calc(100dvh - 173px)}
+}
+@media(prefers-reduced-motion:reduce){.arj-links a{transition:none}}
+html[data-motion="reduced"] .arj-links a{transition:none}
+/* Modals, guide panel and the control indicator sit clear above the pill. */
+.modal-backdrop,.arj-guide-backdrop{padding-bottom:112px}
+.modal{max-height:min(calc(100dvh - 140px),900px)}
+.arj-guide-panel{max-height:min(calc(100dvh - 140px),900px)}
+body .control-indicator{bottom:112px}
+body .control-approval-backdrop{padding-bottom:112px}
+body .control-approval{max-height:calc(100dvh - 140px)}
+
+/* A.R.J links reserved strip: the pill is a real layout row below the app,
+   never a fixed overlay. The app (sidebar, chat scroller + composer, and
+   every other view's scroller) ends above it at top/mid/end of scroll. */
+:root{--arj-strip:calc(6.2rem + max(8px,env(safe-area-inset-bottom)))}
+html,body{height:100dvh}
+body{display:flex;flex-direction:column;overflow:hidden}
+.app{flex:1 1 auto;min-height:0}
+.shell{min-height:0}
+.topbar{flex:none}
+.main{flex:1 1 auto;min-height:0;overflow-y:auto;padding-bottom:24px}
+.sidebar{height:auto}
+.arj-footer{position:static;flex:none;align-self:stretch;transform:none;width:auto;max-width:none;margin:0;padding:8px 12px max(8px,env(safe-area-inset-bottom,0px));border:none;border-top:1px solid rgba(232,183,58,.35);border-radius:0;background:var(--panel);box-shadow:none;box-sizing:border-box}
+.main.chat-main{display:flex;flex-direction:column;overflow:hidden}
+.chat-main .chat-layout{flex:1 1 auto;min-height:0;height:auto}
+@media(max-width:900px){.chat-main .chat-layout{height:auto}}
+body.chat-view .sidebar,.sidebar{max-height:calc(100dvh - var(--arj-strip))}
+.chat-main .conversation-panel,.chat-side-panel{bottom:calc(var(--arj-strip) + 10px)}
+.toast-root{bottom:calc(var(--arj-strip) + 10px)}
+.arj-guide-button{bottom:calc(var(--arj-strip) + 8px)}
+body .control-indicator{bottom:calc(var(--arj-strip) + 8px)}
+body .browser-panel,body .annotate-overlay{bottom:var(--arj-strip)}
+.modal-backdrop,.arj-guide-backdrop,body .control-approval-backdrop{padding-bottom:calc(var(--arj-strip) + 10px)}
+/* Definite height chain so the message scroller shrinks instead of pushing
+   the composer past the strip; drawer sidebar spans to the strip top. */
+.chat-main .chat-layout{height:100%;max-height:100%}
+body.chat-view .sidebar{height:calc(100dvh - var(--arj-strip))}
+@media(max-width:900px){.sidebar{height:calc(100dvh - var(--arj-strip))}}
+.main.chat-main{position:relative}
+.chat-main .chat-layout{position:absolute;inset:0;height:auto;max-height:none}
+
+/* A.R.J links one-set law (2026-12-26): never two icon sets in view.
+   Desktop non-chat: sidebar is always open, so its footer set (with
+   © A.R.J) is the one set; the bottom pill is removed and its reserved
+   strip reclaimed (--arj-strip:0 lifts sidebar/toast/modal clearance).
+   Chat view and phone/narrow: sidebar is a closed drawer, so the pill
+   (with © A.R.J) is the one set; while the drawer is open the pill is
+   visibility:hidden — strip kept so the composer/scroller do not jump —
+   and the drawer footer set is the one visible set. */
+@media(min-width:901px){
+  body:not(.chat-view){--arj-strip:0px}
+  body:not(.chat-view) .arj-footer{display:none}
+  /* Guide button now sits at the viewport bottom; keep scroll-end clear. */
+  body:not(.chat-view) .main{padding-bottom:72px}
+}
+body:has(.sidebar.open) .arj-footer{visibility:hidden}
+
+/* Attached bottom bar (2026-12-26, user law: no floating pill). The
+   footer is a full-width bar flush with the bottom edge: panel
+   background, top border only, no radius, no shadow, no margin/gap.
+   --arj-bar is its exact height (8px pad + 46px icons + 5px + 14px
+   copy line + bottom pad incl. safe area + 1px border), and the
+   reserved strip equals it, so the content scroller ends exactly at
+   the bar's top border and nothing can slide under or cover it. */
+:root{--arj-bar:calc(74px + max(8px,env(safe-area-inset-bottom,0px)))}
+.arj-footer .arj-copy{line-height:14px}
+
+:root{--arj-strip:var(--arj-bar)}
+@media(min-width:901px){body:not(.chat-view){--arj-strip:0px}body:not(.chat-view) .arj-footer{display:none}}
+
+/* always-open menu = menu-only all states (2026-12-26): sidebar always open in desktop non-chat, so no bottom bar in any state incl. chat/phone; strip reclaimed */
+:root{--arj-strip:0px}
+body{--arj-strip:0px}
+.arj-footer{display:none}

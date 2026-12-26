@@ -6,8 +6,8 @@ Owner: A.R.J · GitHub: https://github.com/ARJ-CODEX
 
 - Free is the complete current product. Every feature available today is free, needs no account, and needs no license key.
 - Pro is a planned paid tier. Its extras exist only as entitlement definitions until A.R.J ships and sells them.
-- Nothing is charged in this build. There is no checkout, payment form, sponsor link, crypto gateway, or wallet address, and none is invented.
-- Copy is serious and factual. Unconfigured options are labeled as placeholders and their buttons stay disabled.
+- Nothing is charged in this build. There is no Pro checkout or payment form, and none is invented. Voluntary support goes through the coffee icon in the app, which opens the official donate page (https://arj-donate.pages.dev).
+- Copy is serious and factual. Unconfigured Pro options are labeled as not configured yet.
 
 ## Configuration placeholders
 
@@ -17,7 +17,7 @@ Owner: A.R.J · GitHub: https://github.com/ARJ-CODEX
 | --- | --- | --- |
 | `owner` | `A.R.J` | None. |
 | `githubUrl` | `https://github.com/ARJ-CODEX` | None. |
-| `sponsorUrl` | Empty | Publish a real sponsor page, then set the URL and enable the button. |
+| `sponsorUrl` | Empty | Unused: voluntary support uses the coffee icon / official donate page (https://arj-donate.pages.dev). |
 | `cryptoCheckoutUrl` | Empty | Choose a crypto payment provider, then set the real checkout URL. |
 | `cryptoWallets` | Empty list | Publish only owner-controlled wallet addresses, with network labels, in an official release. |
 | `licenseVerificationUrl` | Empty | Deploy a verification service (below), then set its HTTPS URL. |
@@ -65,7 +65,7 @@ Until that service exists, the honest state for every key is `pending-verificati
 ## User interface
 
 - **Pro / Support** is in the main menu, with an entry point in Settings showing the current plan.
-- The page shows the current plan, the free feature list, planned Pro entitlements, license-key entry with clear validation messages, disabled sponsor/crypto placeholders with a safety warning, and help links (in-app guide and https://github.com/ARJ-CODEX).
+- The page shows the current plan, the free feature list, planned Pro entitlements, license-key entry with clear validation messages, support guidance pointing to the coffee icon / official donate page with a safety warning, and the in-app guide link.
 - Validation errors are announced with a live region, mark the field invalid, and return focus to the input. Back navigation and the guide remain available at all times.
 
 A.R.J

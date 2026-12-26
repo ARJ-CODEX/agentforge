@@ -239,7 +239,13 @@ test("Android and Windows workflows are present without invented secrets", () =>
   assert.match(android, /assembleDebug/);
   assert.match(windows, /windows-latest/);
   assert.match(windows, /dist:win/);
-  assert.doesNotMatch(android + windows, /secrets\./);
+  // Signing-ready CI may reference only the named owner-supplied
+  // certificate secrets; no invented secret names or values, and the
+  // Android workflow references none. See docs/RELEASE_POLICY.md.
+  assert.doesNotMatch(android, /secrets\./);
+  const referenced = [...windows.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(referenced)].sort(),
+    ["CSC_KEY_PASSWORD", "CSC_LINK", "WIN_CSC_KEY_PASSWORD", "WIN_CSC_LINK"]);
 });
 
 test("bundle budget stays small", () => {
@@ -247,8 +253,8 @@ test("bundle budget stays small", () => {
   const total = files.reduce((sum, file) => sum + fs.statSync(path.join(root, file)).size, 0);
   /* Budget raised for Skills, six API protocols, token limits, folders,
      attachments, desktop companion control, usage bars, work intensity,
-     and readable no-overflow UI, ordered permissions, compaction, branching, child agents, slash commands, diagnostics, browser/annotation/control panels. The shell remains framework-free/offline. */
-  assert.ok(total < 900000, `core bundle is ${total} bytes`);
+     and readable no-overflow UI, ordered permissions, compaction, branching, child agents, slash commands, diagnostics, browser/annotation/control panels, and the 1.2.2 coding agent (multi-file proposals, ranked context, code tools, plan/test loop). The shell remains framework-free/offline. */
+  assert.ok(total < 1150000, `core bundle is ${total} bytes`);
 });
 
 test("media capabilities are honest by provider", () => {
@@ -333,7 +339,7 @@ test("prompt library UI has CRUD, templates, history, import/export, autosave, a
   for (const text of ["renderPrompts", "PROMPT_TEMPLATES", "Use in chat", "Use in Create", "Use as agent instructions", "Export prompts", "Import prompts", "Recent prompt use", "Draft autosaves", "promptHistory"]) {
     assert.match(app, new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }
-  assert.match(app, /Demo \/ connection test/);
+  assert.match(app, /offline Demo/); // 1.2.5 declutter: demo honesty in empty state, pill removed
 });
 
 test("Code Studio templates and hostile project normalization are bounded", () => {
@@ -457,7 +463,7 @@ test("large Code Studio project search and normalization stay bounded", () => {
 test("Code Studio UI integrates navigation, editor, AI diff, import, checkpoints, and cleanup", () => {
   const app = read("app.js"); const css = read("style.css"); const guide = read("GUIDE.md");
   for (const text of ["Code Studio", "renderCodeStudio", "Quick open", "Syntax preview", "Outline", "Project search & replace",
-    "AI coding assistant", "Proposed change", "Apply proposal", "Reject proposal", "Import ZIP / JSON", "GitHub import",
+    "AI coding assistant", "Proposed change", "Apply selected files", "Reject proposal", "Import ZIP / JSON", "GitHub import",
     "Command planner", "Approved MCP execution", "Checkpoints", "Unsaved code changes", "Ctrl/Cmd+S", "codeRun.controller.abort"]) {
     assert.match(app + guide, new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }
@@ -613,16 +619,15 @@ test("platform packaging includes guide and stages only web assets for Android",
   assert.deepEqual(desktopPkg.build.linux.target.map((target) => target.target), ["AppImage", "deb", "tar.gz"]);
   const mobileConfig = JSON.parse(read("mobile/capacitor.config.json"));
   assert.equal(mobileConfig.webDir, "www");
-  /* Cleartext/mixed content are enabled only so LAN Ollama/MCP over HTTP can
-     work on Android; the app itself restricts HTTP to private hosts. */
-  assert.equal(mobileConfig.server.cleartext, true);
-  assert.equal(mobileConfig.android.allowMixedContent, true);
+  /* 1.2.2: cleartext/mixed content disabled; LAN HTTP needs HTTPS on Android. */
+  assert.equal(mobileConfig.server.cleartext, false);
+  assert.equal(mobileConfig.android.allowMixedContent, false);
   assert.match(read("mobile/scripts/stage-web.mjs"), /guide\.js/);
   assert.match(read(".github/workflows/android.yml"), /stage-web/);
   assert.match(read("desktop/main.js"), /setPermissionCheckHandler/);
   assert.match(read("app.js"), /fetchAndRead/);
   assert.match(read("app.js"), /modalStack/);
-  assert.match(read("app.js"), /Proposal is stale/);
+  assert.match(read("app.js"), /changed after the proposal was generated/);
   assert.match(read("app.js"), /agentforge\.corrupt\./);
   assert.match(read("guide.js"), /renderGuide/);
 });
@@ -667,7 +672,7 @@ test("streamed tool-call fragments merge, normalize, and bound arguments", () =>
   assert.throws(() => Core.parseToolArguments("{nope"), /not valid JSON/);
   assert.deepEqual(Core.parseToolArguments(""), {});
   const names = Core.builtinToolDefinitions().map((tool) => tool.function.name);
-  assert.deepEqual(names, ["calculator", "current_datetime", "text_transform", "search_memory", "search_knowledge", "save_memory", "create_task"]);
+  assert.deepEqual(names, ["calculator", "current_datetime", "text_transform", "search_memory", "search_knowledge", "save_memory", "create_task", "code_list_files", "code_read_file", "code_search", "code_problems", "code_edit_file", "code_write_file", "code_run_command"]);
 });
 
 test("secret redaction covers env assignments, camelCase keys, headers, and more tokens", () => {
@@ -804,7 +809,7 @@ test("hostile support state is normalized and backups cannot forge a license", (
 test("Pro/Support UI, guide, and docs are wired without fake payment", () => {
   const app = read("app.js");
   for (const marker of ["Pro / Support", "renderSupport", "Check and save key", "Remove saved key",
-    "Sponsor link not configured yet", "Crypto checkout not configured yet",
+    "coffee icon", "arj-donate.pages.dev",
     "pending verification", "https://github.com/ARJ-CODEX", "Open Pro / Support"]) {
     assert.ok(app.includes(marker) || read("core.js").includes(marker), marker);
   }

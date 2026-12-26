@@ -5,23 +5,23 @@ AgentForge is a private AI agent workspace by A.R.J for Windows, Linux, and Andr
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.2.17 (2026-12-19)
+**Current version:** 1.2.18 (2026-12-26)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.17`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.18`)
 
 AgentForge is a native downloadable app by A.R.J. Windows and Linux desktop is the primary full app; Android is the companion controller. There is no Web/PWA release.
 
 | Platform | Availability | Install |
 | --- | --- | --- |
-| Android | `AgentForge-1.2.17-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
-| Windows x64 | `AgentForge-1.2.17-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
-| Linux x64 | `AgentForge-1.2.17-linux-x86_64.AppImage`, `AgentForge-1.2.17-linux-amd64.deb`, and `AgentForge-1.2.17-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
+| Android | `AgentForge-1.2.18-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
+| Windows x64 | `AgentForge-1.2.18-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
+| Linux x64 | `AgentForge-1.2.18-linux-x86_64.AppImage`, `AgentForge-1.2.18-linux-amd64.deb`, and `AgentForge-1.2.18-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
 - Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
-- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
+- No Pro checkout is configured in this release and no payment is taken in the app. To support A.R.J voluntarily, use the coffee icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -136,8 +136,8 @@ AgentForge is a native downloadable app by A.R.J. Windows and Linux desktop is t
 - Planned Pro extras are listed as entitlements only. They are not available or sold yet, and Pro will not remove current free features.
 - If A.R.J gave you a license key, enter it under **License key** and choose **Check and save key**. The format is `AF-PRO-XXXX-XXXX-XXXX-XXXX`. AgentForge checks the format and checksum on this device; a valid format is saved as **pending verification** because license verification is not configured in this build yet. A format check alone never unlocks Pro.
 - Only the masked key (for example `AF-PRO-••••-••••-••••-AB23`) is stored. The full key is not stored, exported, or imported. Use **Remove saved key** to delete the saved status; Free features stay available.
-- Sponsor and crypto buttons are disabled placeholders. A.R.J has not published a sponsor link, checkout, or wallet address in this build. Never send crypto to an address claiming to represent AgentForge unless A.R.J publishes it in an official release.
-- For help, read this guide or visit the official GitHub account: https://github.com/ARJ-CODEX
+- To support A.R.J voluntarily, tap the coffee icon in the menu or footer — it opens the official donate page (arj-donate.pages.dev). Pro checkout is not configured yet, so Pro cannot be bought. Never send money or crypto to any other address or page claiming to represent AgentForge or A.R.J.
+- For help, read this guide.
 
 ## 13. Navigation
 - The sidebar starts with the compose icon (new chat), **◷ Disposable**, **Search**, and **Skills**, then **Chats | Sections** tabs. The Chats tab lists conversations as flat rows like other AI apps (archived rows last), each with a delete button; the Sections tab holds the grouped menu. Section contents (for example Memory items or Skills) appear only inside their own dedicated section, never cluttering the main menu.
@@ -258,6 +258,6 @@ Read access is enabled by default. Write, deploy, and destructive access must be
 ## License
 Proprietary A.R.J License. All rights reserved. See `LICENSE`.
 
-Owner: A.R.J · GitHub: https://github.com/ARJ-CODEX
+Owner: A.R.J
 
 A.R.J

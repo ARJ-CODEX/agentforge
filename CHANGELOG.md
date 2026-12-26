@@ -4,6 +4,10 @@ Official downloads: https://github.com/ARJ-CODEX/agentforge/releases
 
 ## Unreleased
 
+## 1.2.18 — 2026-12-26
+
+- Added the A.R.J link icons (GitHub, A.R.J apps home, and coffee donate) in the menu/sidebar and fixed bottom footer where the layout allows, with the official donate page for voluntary support.
+
 ## 1.2.17 — 2026-12-19
 
 - Final review round: empty Capacitor-generated Cordova placeholder files are documented as intentional no-plugin stubs (AgentForge uses no Cordova plugins), version truth synced across Android/desktop/mobile/docs, service worker cache v45.

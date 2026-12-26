@@ -29,7 +29,7 @@ must agree (enforced by `tests/platform-release.test.mjs` and
 - `desktop/package.json` and `desktop/package-lock.json` (root entry)
 - `mobile/package.json`
 - `mobile/android/app/build.gradle` `versionName`, with
-  `versionCode` = the version digits concatenated (1.2.17 → 1217);
+  `versionCode` = the version digits concatenated (1.2.18 → 1218);
   the code must be higher than the last shipped APK
 - `README.md` / `GUIDE.md` current-version line and asset names
   (`guide.js` is synced verbatim from `GUIDE.md`)

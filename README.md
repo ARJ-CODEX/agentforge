@@ -5,30 +5,30 @@
 
 AgentForge is a private AI agent workspace by A.R.J. The primary full app is Windows and Linux desktop; Android/phone is a companion controller for desktop agents, tasks, approvals, status, and sending files/photos. The shared interface is packaged natively for each platform; there is no Web/PWA release.
 
-Owner: A.R.J · GitHub: https://github.com/ARJ-CODEX
+Owner: A.R.J
 
 It combines specialist agents, persistent memory, a local knowledge base, tasks, workflows, Code Studio, built-in tools, remote MCP tools, and a Create studio for image, video, audio, and written content generation.
 
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.2.17 (2026-12-19)
+**Current version:** 1.2.18 (2026-12-26)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.17`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/agentforge/releases) (tag `v1.2.18`)
 
 AgentForge is a native downloadable app by A.R.J. Windows and Linux desktop is the primary full app; Android is the companion controller. There is no Web/PWA release.
 
 | Platform | Availability | Install |
 | --- | --- | --- |
-| Android | `AgentForge-1.2.17-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
-| Windows x64 | `AgentForge-1.2.17-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
-| Linux x64 | `AgentForge-1.2.17-linux-x86_64.AppImage`, `AgentForge-1.2.17-linux-amd64.deb`, and `AgentForge-1.2.17-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
+| Android | `AgentForge-1.2.18-android.apk`, signed with the A.R.J Android release key | Install the APK on Android. It is the companion controller for a paired Windows/Linux desktop. |
+| Windows x64 | `AgentForge-1.2.18-windows-x64.zip`, unsigned | Unzip and run `AgentForge.exe`. Windows SmartScreen may warn because no trusted Windows code-signing certificate is configured. |
+| Linux x64 | `AgentForge-1.2.18-linux-x86_64.AppImage`, `AgentForge-1.2.18-linux-amd64.deb`, and `AgentForge-1.2.18-linux-x64.tar.gz`, unsigned | Make the AppImage executable and run it, install the `.deb` with your package manager, or extract the `.tar.gz` and run the executable inside. |
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
 - Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
-- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
+- No Pro checkout is configured in this release and no payment is taken in the app. To support A.R.J voluntarily, use the coffee icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes, and [docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md) for the test gate, checksum, and signing policy (Windows/Linux signing activates only when the owner supplies a real certificate/key; until then those builds are unsigned). Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -68,7 +68,7 @@ Back inside AgentForge works immediately: it closes the open panel, sheet, or vi
 - Calm grouped navigation (**Work / Library / System** accordion): chats and folders stay in Work, every other item opens its own dedicated section; Back and Close controls, Escape handling, stacked dialogs that preserve underlying forms, and browser history navigation
 - Dark and light themes, a chat text box in glossy red (default), gray, black, or white with quick swatches and a Settings choice, storage-size reporting in Settings, and, when the shared interface is served over HTTPS or localhost, a service-worker update prompt before reloading
 - Unsaved-change confirmation only when information could be lost
-- Pro / Support page with a complete Free plan, planned Pro entitlements, license-key format/checksum validation with pending-verification state, and disabled sponsor/crypto placeholders (no checkout or wallet is configured or invented)
+- Pro / Support page with a complete Free plan, planned Pro entitlements, and license-key format/checksum validation with pending-verification state (no Pro checkout is configured or invented; voluntary support goes through the coffee icon / official donate page)
 - No external JavaScript dependencies or CDN assets
 
 ## Browser & computer control
@@ -125,9 +125,7 @@ Desktop MCP servers that use local `stdio` cannot run directly inside Android or
 
 Open **Pro / Support** in the app. Free includes every feature available today and needs no account or license key. Planned Pro extras exist only as entitlement definitions; they are not available or sold yet.
 
-License keys use the format `AF-PRO-XXXX-XXXX-XXXX-XXXX`. The app validates format and checksum locally and stores only a masked key as **pending verification**, because no license-verification service is configured in this build. A format check is not proof of purchase and never unlocks Pro by itself. Sponsor, crypto checkout, and wallet values in `SUPPORT_CONFIG` (`core.js`) are empty placeholders for A.R.J to fill with real published values; the corresponding buttons stay disabled until then. See `docs/PRO_SUPPORT.md` for the architecture.
-
-Official GitHub: https://github.com/ARJ-CODEX
+License keys use the format `AF-PRO-XXXX-XXXX-XXXX-XXXX`. The app validates format and checksum locally and stores only a masked key as **pending verification**, because no license-verification service is configured in this build. A format check is not proof of purchase and never unlocks Pro by itself. To support A.R.J voluntarily, use the coffee icon in the app or the official donate page (https://arj-donate.pages.dev). Never send money or crypto to any other address or page claiming to represent AgentForge or A.R.J. See `docs/PRO_SUPPORT.md` for the Pro architecture.
 
 ## Platforms
 

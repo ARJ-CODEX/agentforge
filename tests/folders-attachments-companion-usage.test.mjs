@@ -49,7 +49,7 @@ test("conversation folders, pin, archive, search, counts, and migration preserve
   assert.notEqual(hostile.conversationFolders[0].name.toLowerCase(), hostile.conversationFolders[1].name.toLowerCase());
   assert.equal(hostile.conversations[0].folderId, "");
   const app = read("app.js");
-  for (const pattern of [/＋ New Chat/, /Folders \/ Projects/, /Search conversations/, /Rename folder/, /Delete folder/, /Unpin/, /Archive/, /Move conversation/]) {
+  for (const pattern of [/new-chat-icon/, /Folders \/ Projects/, /Search conversations/, /Rename folder/, /Delete folder/, /Unpin/, /Archive/, /Move conversation/]) {
     assert.match(app, pattern);
   }
 });

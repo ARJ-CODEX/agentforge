@@ -76,7 +76,7 @@ test("catalog search/category/source/update view is accurate", () => {
   const view = Core.skillCatalogView(Core.FIRST_PARTY_SKILL_CATALOG, state, "code", "", "first-party", "agent-1");
   assert.ok(view.some((skill) => skill.id === "coding" && skill.installed));
   assert.equal(Core.skillCatalogView(Core.FIRST_PARTY_SKILL_CATALOG, state, "", "", "external", "agent-1").length, 0);
-  assert.equal(Core.compareVersions("1.2.0", "1.10.0"), -1);
+  assert.equal(Core.compareVersions("1.2.2", "1.10.0"), -1);
 });
 
 test("hostile skill packs reject code, secrets, false ownership, and approval bypass", () => {
@@ -248,7 +248,9 @@ test("OpenCode Zen preset uses bare IDs, discovery, and clear free-limit errors"
   assert.equal(provider.model, "deepseek-v4.1-flash-free");
   assert.match(Core.modelDiscoveryRequest(provider).url, /\/models$/);
   assert.match(Core.providerRequest(provider, [{ role: "user", content: "Hi" }], [], "max", true).url, /\/chat\/completions$/);
-  assert.equal(Core.reasoningPlan(provider, "max").native, false);
+  // 1.2.2: OpenCode Zen reasoning models receive a native effort field.
+  assert.equal(Core.reasoningPlan(provider, "max").native, true);
+  assert.equal(Core.reasoningPlan(provider, "max").patch.reasoning_effort, "max");
   const error = Core.providerError(429, { error: { type: "FreeUsageLimitError", message: "limit" } }, { "retry-after": "3600" }, "k");
   assert.equal(error.freeUsageLimit, true);
   assert.match(error.message, /Free usage limit/);
