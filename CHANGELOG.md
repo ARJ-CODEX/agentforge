@@ -4,6 +4,10 @@ Official downloads: https://github.com/ARJ-CODEX/agentforge/releases
 
 ## Unreleased
 
+## 1.2.19 — 2026-12-27
+
+- Removed the standalone author-credit text from the interface; the © A.R.J line under the A.R.J link icons remains. Service worker cache updated.
+
 ## 1.2.18 — 2026-12-26
 
 - Added the A.R.J link icons (GitHub, A.R.J apps home, and coffee donate) in the menu/sidebar and fixed bottom footer where the layout allows, with the official donate page for voluntary support.

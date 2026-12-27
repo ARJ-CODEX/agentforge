@@ -3873,7 +3873,7 @@
   }
   function companionSnapshot() {
     return {
-      desktopName: state.companion.desktopName, version: "1.2.18",
+      desktopName: state.companion.desktopName, version: "1.2.19",
       agents: state.agents.map((agent) => ({ id: agent.id, name: agent.name, role: agent.role })),
       tasks: state.tasks.slice(0, 100).map((task) => ({ id: task.id, title: task.title, status: task.status || "open" })),
       approvals: (getCompanionApprovals() ? getCompanionApprovals().list() : [])
@@ -7337,7 +7337,7 @@
       button("Open Pro / Support", "primary-button", () => navigate("support")));
     main.append(pro);
     const about = el("section", "card");
-    about.append(el("h3", "", "About AgentForge"), el("p", "", "AgentForge is a FORGE application by A.R.J. Android, Windows, Linux, web, and PWA builds share the same local workspace. Remote MCP uses Streamable HTTP; desktop stdio MCP servers require a bridge."), el("p", "", "Owner: A.R.J"), el("p", "credit", "A.R.J"));
+    about.append(el("h3", "", "About AgentForge"), el("p", "", "AgentForge is a FORGE application. Android, Windows, Linux, web, and PWA builds share the same local workspace. Remote MCP uses Streamable HTTP; desktop stdio MCP servers require a bridge."), el("p", "", "Owner: A.R.J"), el("p", "credit", "A.R.J"));
     main.append(about);
   }
   async function discoverModels(provider, modelInput = null, onSelect = null) {
