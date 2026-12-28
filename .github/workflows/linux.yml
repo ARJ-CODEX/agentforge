@@ -36,7 +36,7 @@ jobs:
         run: |
           cd desktop/dist
           sha256sum *.AppImage *.deb *.tar.gz > SHA256SUMS
-          "AgentForge $(node -p "require('../package.json').version")" > BUILD-INFO.txt
+          echo "AgentForge $(node -p "require('../package.json').version")" > BUILD-INFO.txt
           if [ -n "$LINUX_GPG_PRIVATE_KEY" ]; then
             printf '%s' "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
             gpg --batch --yes --armor --detach-sign SHA256SUMS

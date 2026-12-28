@@ -41,12 +41,15 @@ jobs:
           npx cap sync android
       - name: Build debug APK
         working-directory: mobile/android
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+        run: |
+          chmod +x gradlew
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ./gradlew assembleDebug --no-daemon
       - name: Checksums
         run: |
           cd mobile/android/app/build/outputs/apk/debug
           sha256sum app-debug.apk > SHA256SUMS
-          node -e "const p=require('../../../../../../../package.json');require('fs').writeFileSync('BUILD-INFO.txt','AgentForge '+p.version+'\n')"
+          printf 'AgentForge %s\n' "$(node -p "require('../../../../../../package.json').version")" > BUILD-INFO.txt
       - uses: actions/upload-artifact@v4
         with:
           name: AgentForge-android-apk
