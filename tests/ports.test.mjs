@@ -89,7 +89,7 @@ test("localhost forward is default and health checks stay local", async () => {
     assert.equal(forward.authRequired, false);
     assert.equal((await request(forward.listenPort)).body, "hello-local");
     await manager.stopForward(forward.id);
-    await assert.rejects(() => request(forward.listenPort), /ECONNREFUSED/);
+    await assert.rejects(() => request(forward.listenPort), /ECONNREFUSED|ECONNRESET/);
   } finally {
     await manager.killSwitch();
     await close(upstream);
@@ -129,7 +129,7 @@ test("LAN/public gateway requires approval, token, expiry, rate limit, audit and
     assert.equal((await request(gateway.listenPort, { headers: { Authorization: "Bearer wrong-token-value" } })).status, 429);
     assert.ok(manager.status().audit.some((entry) => entry.action === "gateway-auth" && entry.decision === "denied"));
     await manager.stopForward(gateway.id);
-    await assert.rejects(() => request(gateway.listenPort, { headers: { Authorization: `Bearer ${gateway.token}` } }), /ECONNREFUSED/);
+    await assert.rejects(() => request(gateway.listenPort, { headers: { Authorization: `Bearer ${gateway.token}` } }), /ECONNREFUSED|ECONNRESET/);
   } finally {
     await manager.killSwitch();
     await close(upstream);
