@@ -1,0 +1,51 @@
+name: Linux Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Run tests
+        run: node --test tests/*.test.mjs
+      - name: Build Linux packages
+        working-directory: desktop
+        run: npm run dist:linux
+      - name: Checksums
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+        run: |
+          cd desktop/dist
+          sha256sum *.AppImage *.deb *.tar.gz > SHA256SUMS
+          "AgentForge $(node -p "require('../package.json').version")" > BUILD-INFO.txt
+          if [ -n "$LINUX_GPG_PRIVATE_KEY" ]; then
+            printf '%s' "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
+            gpg --batch --yes --armor --detach-sign SHA256SUMS
+            ls -la SHA256SUMS.asc
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentForge-linux
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+            desktop/dist/*.tar.gz
+            desktop/dist/SHA256SUMS
+            desktop/dist/BUILD-INFO.txt
