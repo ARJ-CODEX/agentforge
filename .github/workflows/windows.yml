@@ -38,6 +38,7 @@ jobs:
         run: npm run dist:win -- --publish never
       - name: Checksums
         shell: pwsh
+        working-directory: desktop
         run: |
           Get-ChildItem dist -File | Where-Object { $_.Extension -in '.exe','.msi' } | ForEach-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash + '  ' + $_.Name } | Set-Content dist/SHA256SUMS
           "AgentForge $((Get-Content package.json | ConvertFrom-Json).version)" | Set-Content dist/BUILD-INFO.txt
