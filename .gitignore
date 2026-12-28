@@ -1,5 +1,6 @@
 node_modules/
 desktop/dist/
+/dist/
 mobile/android/
 mobile/www/
 *.log

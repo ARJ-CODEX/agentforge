@@ -30,11 +30,15 @@ jobs:
       - name: Stage web assets
         working-directory: mobile
         run: node scripts/stage-web.mjs
+      - name: Build skill pack
+        run: node scripts/build-skill-pack.mjs
       - name: Run tests
         run: node --test tests/*.test.mjs
       - name: Create Android project
         working-directory: mobile
-        run: npx cap add android && npx cap sync android
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
       - name: Build debug APK
         working-directory: mobile/android
         run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon

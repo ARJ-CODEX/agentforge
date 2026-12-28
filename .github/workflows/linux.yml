@@ -23,11 +23,13 @@ jobs:
       - name: Install dependencies
         working-directory: desktop
         run: npm ci
+      - name: Build skill pack
+        run: node scripts/build-skill-pack.mjs
       - name: Run tests
         run: node --test tests/*.test.mjs
       - name: Build Linux packages
         working-directory: desktop
-        run: npm run dist:linux
+        run: npm run dist:linux -- --publish never
       - name: Checksums
         env:
           LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}

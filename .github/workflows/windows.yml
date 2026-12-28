@@ -29,11 +29,13 @@ jobs:
       - name: Install dependencies
         working-directory: desktop
         run: npm ci
+      - name: Build skill pack
+        run: node scripts/build-skill-pack.mjs
       - name: Run tests
         run: node --test tests/*.test.mjs
       - name: Build Windows installer
         working-directory: desktop
-        run: npm run dist:win
+        run: npm run dist:win -- --publish never
       - name: Checksums
         shell: pwsh
         run: |
