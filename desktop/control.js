@@ -319,10 +319,16 @@ function createControlService(deps = {}) {
     if (!child) return;
     try {
       if (platform === "win32" && child.pid) {
-        const killer = spawnImpl("taskkill.exe",
-          ["/PID", String(child.pid), "/T", ...(force ? ["/F"] : [])],
-          { shell: false, windowsHide: true, stdio: "ignore" });
-        killer.once("error", () => { try { child.kill(force ? "SIGKILL" : "SIGTERM"); } catch { /* Exited. */ } });
+        let killer;
+        try {
+          killer = spawnImpl("taskkill.exe",
+            ["/PID", String(child.pid), "/T", ...(force ? ["/F"] : [])],
+            { shell: false, windowsHide: true, stdio: "ignore" });
+        } catch {
+          killer = null;
+        }
+        if (killer) killer.once("error", () => { try { child.kill(force ? "SIGKILL" : "SIGTERM"); } catch { /* Exited. */ } });
+        else { try { child.kill(force ? "SIGKILL" : "SIGTERM"); } catch { /* Exited. */ } }
       } else if (child.pid) {
         try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); }
         catch { child.kill(force ? "SIGKILL" : "SIGTERM"); }
