@@ -688,8 +688,11 @@ class PortManager {
     headers["x-forwarded-proto"] = "http";
     const declaredLength = Number(request.headers["content-length"]);
     if (Number.isFinite(declaredLength) && declaredLength > MAX_GATEWAY_REQUEST_BYTES) {
+      // Keep the socket alive while draining the unread body: closing it
+      // with inbound bytes queued makes Windows send RST and drop the 413.
       response.writeHead(413, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-      response.end("Request body too large."); request.destroy(); return;
+      response.end("Request body too large.");
+      request.resume(); return;
     }
     const upstream = http.request({
       host: "127.0.0.1", port: record.targetPort, method: request.method,
@@ -718,13 +721,18 @@ class PortManager {
     // Bounded request body: count while streaming, abort past the cap
     // instead of proxying an unbounded upload to the local service.
     let requestBytes = 0;
+    let tooLarge = false;
     request.on("data", (chunk) => {
+      if (tooLarge) return;
       requestBytes += chunk.length;
       if (requestBytes > MAX_GATEWAY_REQUEST_BYTES) {
+        tooLarge = true;
         upstream.destroy();
         if (!response.headersSent) response.writeHead(413, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
         if (!response.writableEnded) response.end("Request body too large.");
-        request.destroy();
+        // Drain and discard the rest instead of resetting the socket
+        // mid-response (Windows drops the response on RST).
+        request.resume();
       }
     });
     request.once("error", () => upstream.destroy());

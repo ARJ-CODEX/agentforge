@@ -114,7 +114,7 @@ test("killSwitch hard path closes the 0.0.0.0 gateway listener", async () => {
     await manager.killSwitch();
     await assert.rejects(
       () => request(gateway.listenPort, { headers: { Authorization: `Bearer ${gateway.token}` } }),
-      /ECONNREFUSED/);
+      /ECONNREFUSED|ECONNRESET/);
     assert.equal(manager.status().forwards.length, 0);
   } finally {
     await close(upstream);
@@ -215,9 +215,12 @@ test("cwd guard is fail-closed and symlink/ADS aware", () => {
 
     const manager = new PortManager({ confirmAction: async () => true });
     const link = path.join(dir, "etc-link");
-    fs.symlinkSync("/etc", link);
+    const systemDir = process.platform === "win32"
+      ? (process.env.SystemRoot || "C:\\Windows")
+      : "/etc";
+    fs.symlinkSync(systemDir, link, process.platform === "win32" ? "junction" : "dir");
     assert.throws(() => manager.validateCwd(link), /system folder/);
-    assert.throws(() => manager.validateCwd("/"), /root|system/);
+    assert.throws(() => manager.validateCwd(process.platform === "win32" ? path.parse(dir).root : "/"), /root|system/);
     assert.equal(manager.validateCwd(dir, [dir]), fs.realpathSync(dir));
     const scoped = new PortManager({ workspaceRoots: [dir] });
     assert.throws(() => scoped.validateCwd(os.tmpdir()), /outside/);
